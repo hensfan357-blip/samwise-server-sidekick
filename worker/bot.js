@@ -110,6 +110,14 @@ async function joinUser(msg) {
       selfDeaf: false,
     });
 
+    // Log every handshake transition so Railway shows where Discord voice setup stalls.
+    conn.on("stateChange", (oldState, newState) => {
+      console.log(`[voice] State: ${oldState.status} -> ${newState.status}`);
+    });
+    conn.on("error", (error) => {
+      console.error("[voice] Connection error:", error);
+    });
+
     // Don't claim success until Discord confirms the voice connection is ready.
     await entersState(conn, VoiceConnectionStatus.Ready, 20_000);
 
@@ -134,10 +142,16 @@ async function joinUser(msg) {
     });
 
     console.log(`[voice] Connected to ${vc.name} in ${vc.guild.name}`);
-    return msg.reply(`Joined ${vc.name}. I'm listening.`);
+    return msg.reply("Yeah boi im connected");
   } catch (error) {
-    console.error("[voice] Failed to join:", error);
-    getVoiceConnection(vc.guild.id)?.destroy();
+    const current = getVoiceConnection(vc.guild.id);
+    console.error("[voice] Failed to join:", {
+      name: error?.name,
+      message: error?.message,
+      state: current?.state?.status ?? "no connection",
+      stack: error?.stack,
+    });
+    current?.destroy();
     return msg.reply("I couldn't connect to that voice channel. Check my voice permissions and the Railway logs.");
   }
 }
