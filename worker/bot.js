@@ -3,7 +3,7 @@
 import { Client, GatewayIntentBits, Partials, Events } from "discord.js";
 import {
   joinVoiceChannel, getVoiceConnection, EndBehaviorType, createAudioPlayer,
-  createAudioResource, AudioPlayerStatus, StreamType,
+  createAudioResource, AudioPlayerStatus, StreamType, VoiceConnectionStatus, entersState,
 } from "@discordjs/voice";
 import prism from "prism-media";
 import ffmpegPath from "ffmpeg-static";
@@ -15,9 +15,12 @@ const {
   STT_URL, STT_API_KEY,
 } = process.env;
 const LISTEN_CHANNELS = (process.env.LISTEN_CHANNEL_IDS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-if (!DISCORD_BOT_TOKEN || !BRAIN_URL || !BRAIN_SHARED_SECRET || !STT_URL || !STT_API_KEY) {
-  console.error("Set DISCORD_BOT_TOKEN, BRAIN_URL, BRAIN_SHARED_SECRET, STT_URL and STT_API_KEY");
+if (!DISCORD_BOT_TOKEN || !BRAIN_URL || !BRAIN_SHARED_SECRET) {
+  console.error("Set DISCORD_BOT_TOKEN, BRAIN_URL and BRAIN_SHARED_SECRET");
   process.exit(1);
+}
+if (!STT_URL || !STT_API_KEY) {
+  console.warn("STT_URL/STT_API_KEY missing. Discord text and voice joining will work, but voice transcription is disabled.");
 }
 const auth = { Authorization: `Bearer ${BRAIN_SHARED_SECRET}` };
 
@@ -38,6 +41,7 @@ async function brainChat(body) {
 }
 
 async function transcribeAudio(wav) {
+  if (!STT_URL || !STT_API_KEY) throw new Error("Voice transcription is not configured. Set STT_URL and STT_API_KEY.");
   const form = new FormData();
   form.set("file", new Blob([wav], { type: "audio/wav" }), "speech.wav");
   const r = await fetch(STT_URL, {
@@ -56,18 +60,21 @@ async function transcribeAudio(wav) {
 // ---------- text ----------
 client.on(Events.MessageCreate, async (msg) => {
   if (msg.author.bot) return;
+  const text = msg.content.replace(/<@!?\\d+>/g, "").trim();
+  if (!text) return;
+
+  // Voice commands must work in any server text channel, not only watched channels.
+  if (msg.guild && /^(join|join vc|come here)$/i.test(text)) return joinUser(msg);
+  if (msg.guild && /^(leave|leave vc|go away)$/i.test(text)) {
+    getVoiceConnection(msg.guild.id)?.destroy();
+    players.delete(msg.guild.id);
+    return msg.reply("Goodbye.");
+  }
+
   const mentioned = msg.mentions.users.has(client.user.id);
   const isDm = !msg.guild;
   const listening = LISTEN_CHANNELS.includes(msg.channelId);
   if (!mentioned && !isDm && !listening) return;
-  const text = msg.content.replace(/<@!?\\d+>/g, "").trim();
-  if (!text) return;
-
-  if (msg.guild && /^(join|join vc|come here)$/i.test(text)) return joinUser(msg);
-  if (msg.guild && /^(leave|leave vc|go away)$/i.test(text)) {
-    getVoiceConnection(msg.guild.id)?.destroy();
-    return msg.reply("Goodbye.");
-  }
 
   try {
     await msg.channel.sendTyping();
@@ -83,24 +90,51 @@ client.on(Events.MessageCreate, async (msg) => {
 // ---------- voice ----------
 const players = new Map(); // guildId -> { player, queue: Buffer[] }
 
-function joinUser(msg) {
+async function joinUser(msg) {
   const vc = msg.member?.voice?.channel;
   if (!vc) return msg.reply("Join a voice channel first, then ask me again.");
-  const conn = joinVoiceChannel({
-    channelId: vc.id, guildId: vc.guild.id, adapterCreator: vc.guild.voiceAdapterCreator, selfDeaf: false,
-  });
-  const player = createAudioPlayer();
-  conn.subscribe(player);
-  const state = { player, queue: [], busy: new Set() };
-  players.set(vc.guild.id, state);
-  player.on(AudioPlayerStatus.Idle, () => playNext(state));
 
-  conn.receiver.speaking.on("start", (userId) => {
-    if (state.busy.has(userId)) return;
-    state.busy.add(userId);
-    listen(conn, vc, userId, state).finally(() => state.busy.delete(userId));
-  });
-  return msg.reply(`Joined ${vc.name}. Talk to me.`);
+  try {
+    const old = getVoiceConnection(vc.guild.id);
+    if (old) old.destroy();
+
+    const conn = joinVoiceChannel({
+      channelId: vc.id,
+      guildId: vc.guild.id,
+      adapterCreator: vc.guild.voiceAdapterCreator,
+      selfDeaf: false,
+    });
+
+    // Don't claim success until Discord confirms the voice connection is ready.
+    await entersState(conn, VoiceConnectionStatus.Ready, 20_000);
+
+    const player = createAudioPlayer();
+    conn.subscribe(player);
+    const state = {
+      player,
+      queue: [],
+      busy: new Set(),
+      lastReplyAt: 0,
+      userReplyAt: new Map(),
+    };
+    players.set(vc.guild.id, state);
+    player.on(AudioPlayerStatus.Idle, () => playNext(state));
+
+    conn.receiver.speaking.on("start", (userId) => {
+      if (userId === client.user.id || state.busy.has(userId)) return;
+      // Ignore overlapping speech while SAM is talking or another reply is queued.
+      if (player.state.status !== AudioPlayerStatus.Idle || state.queue.length > 0) return;
+      state.busy.add(userId);
+      listen(conn, vc, userId, state).finally(() => state.busy.delete(userId));
+    });
+
+    console.log(`[voice] Connected to ${vc.name} in ${vc.guild.name}`);
+    return msg.reply(`Joined ${vc.name}. I'm listening.`);
+  } catch (error) {
+    console.error("[voice] Failed to join:", error);
+    getVoiceConnection(vc.guild.id)?.destroy();
+    return msg.reply("I couldn't connect to that voice channel. Check my voice permissions and the Railway logs.");
+  }
 }
 
 async function listen(conn, vc, userId, state) {
@@ -114,14 +148,26 @@ async function listen(conn, vc, userId, state) {
     decoder.on("error", resolve);
   });
   const pcm = Buffer.concat(chunks);
-  if (pcm.length < 48000 * 4 * 0.6) return; // under ~0.6s: ignore
+  if (pcm.length < 48000 * 4 * 0.9) return; // Ignore very short noises.
+  if (!STT_URL || !STT_API_KEY) return;
   const wav = pcmToWav(pcm, 48000, 2);
   const member = vc.guild.members.cache.get(userId);
   const author = member?.displayName ?? "someone";
 
   try {
+    // Avoid turning every overlapping conversation into a bot monologue.
+    const now = Date.now();
+    if (now - state.lastReplyAt < 8_000 || now - (state.userReplyAt.get(userId) ?? 0) < 15_000) return;
+
     const transcript = await transcribeAudio(wav);
-    if (transcript.length < 2) return;
+    if (transcript.length < 3) return;
+
+    // Re-check after transcription because another speaker may have been processed meanwhile.
+    const readyAt = Date.now();
+    if (readyAt - state.lastReplyAt < 8_000 || state.player.state.status !== AudioPlayerStatus.Idle || state.queue.length > 0) return;
+    state.lastReplyAt = readyAt;
+    state.userReplyAt.set(userId, readyAt);
+
     const { reply, audio } = await brainChat({
       channelId: vc.id,
       author,
@@ -129,7 +175,7 @@ async function listen(conn, vc, userId, state) {
       speak: true,
     });
     console.log(`[voice] ${author}: ${transcript} -> ${reply}`);
-    if (audio) enqueue(state, Buffer.from(audio, "base64"));
+    if (audio && state.queue.length === 0) enqueue(state, Buffer.from(audio, "base64"));
   } catch (e) {
     console.error(e);
   }
