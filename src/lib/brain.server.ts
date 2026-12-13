@@ -49,7 +49,7 @@ export async function think(channelId: string, author: string, text: string, voi
     `Personality: ${s.personality}`,
     `Your goal: ${s.goal}`,
     voice
-      ? "You are speaking out loud in a busy Discord voice channel through a retro speech synthesizer. Be concise and only respond to the latest speaker. Use at most ONE short sentence (12 words maximum). Do not narrate, repeat yourself, greet everyone, or add unsolicited commentary. If no useful response is needed, reply with exactly [SILENCE]. No emojis, markdown, or links."
+      ? "VOICE MODE RULES (strict): Reply to the latest speaker with ONE natural, direct sentence of 8 words or fewer. Never roleplay, narrate actions, describe scenes, use stage directions, write dialogue tags, or pretend events are happening. Do not use asterisks, parentheses, or sound effects. No long explanations, greetings to the group, repeated points, or unsolicited commentary. Answer only what was said. If no useful response is needed, output exactly [SILENCE]. Plain spoken words only. No emojis, markdown, or links."
       : "Keep replies under 1500 characters. Discord markdown is fine.",
     "Messages are prefixed with the speaker's name.",
   ].join("\n");
@@ -61,8 +61,8 @@ export async function think(channelId: string, author: string, text: string, voi
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
     body: JSON.stringify({
       model: s.model,
-      max_tokens: voice ? 160 : 600,
-      temperature: 0.8,
+      max_tokens: voice ? 72 : 600,
+      temperature: voice ? 0.4 : 0.8,
       // Reasoning models otherwise spend the whole budget thinking and return no reply.
       chat_template_kwargs: { enable_thinking: false },
       messages: [
@@ -77,8 +77,22 @@ export async function think(channelId: string, author: string, text: string, voi
     throw new Error(`NVIDIA API returned ${res.status}`);
   }
   const json = (await res.json()) as { choices?: { message?: { content?: string } }[] };
-  const reply =
+  let reply =
     (json.choices?.[0]?.message?.content ?? "").replace(/<think>[\s\S]*?<\/think>/g, "").trim() || "...";
+
+  // Enforce the short spoken style even if the model ignores its instructions.
+  if (voice && reply !== "[SILENCE]") {
+    reply = reply
+      .replace(/\*[^*]*\*/g, "")
+      .replace(/\([^)]*\)/g, "")
+      .replace(/^["']|["']$/g, "")
+      .trim();
+    reply = (reply.match(/[^.!?]+[.!?]?/)?.[0] ?? "").trim();
+    const words = reply.match(/\S+/g) ?? [];
+    reply = words.slice(0, 8).join(" ").replace(/[,:;]+$/g, "");
+    if (reply && !/[.!?]$/.test(reply)) reply += ".";
+    if (!reply) reply = "[SILENCE]";
+  }
 
   await supabaseAdmin.from("chat_messages").insert([
     { channel_id: channelId, role: "user", author, content: text },
@@ -90,7 +104,12 @@ export async function think(channelId: string, author: string, text: string, voi
 /** Render text with the SAM voice as a WAV file. */
 export function speak(text: string, s: Pick<BotSettings, "sam_pitch" | "sam_speed">): Uint8Array {
   const clean = text.replace(/[^\x20-\x7E]/g, " ").replace(/[*_`~>#|]/g, "").slice(0, 600);
-  const sam = new SamJs({ pitch: s.sam_pitch, speed: s.sam_speed });
+  // Slightly lower pitch and slower speed than SAM's standard dashboard defaults.
+  // The dashboard values remain the user's source settings.
+  const sam = new SamJs({
+    pitch: Math.max(0, Math.round(s.sam_pitch * 0.92)),
+    speed: Math.max(1, Math.round(s.sam_speed * 0.86)),
+  });
   return sam.wav(clean || "error");
 }
 
