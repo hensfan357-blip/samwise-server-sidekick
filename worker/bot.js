@@ -1,5 +1,5 @@
 // Always-on Discord worker: stays in servers and voice channels, sends what people
-// say to the Lovable brain, and posts or speaks the replies (SAM voice).
+// say to the private Faster-Whisper service, then asks the brain to reply (SAM voice).
 import { Client, GatewayIntentBits, Partials, Events } from "discord.js";
 import {
   joinVoiceChannel, getVoiceConnection, EndBehaviorType, createAudioPlayer,
@@ -10,10 +10,13 @@ import ffmpegPath from "ffmpeg-static";
 import { spawn } from "node:child_process";
 import { Readable } from "node:stream";
 
-const { DISCORD_BOT_TOKEN, BRAIN_URL, BRAIN_SHARED_SECRET } = process.env;
+const {
+  DISCORD_BOT_TOKEN, BRAIN_URL, BRAIN_SHARED_SECRET,
+  STT_URL, STT_API_KEY,
+} = process.env;
 const LISTEN_CHANNELS = (process.env.LISTEN_CHANNEL_IDS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-if (!DISCORD_BOT_TOKEN || !BRAIN_URL || !BRAIN_SHARED_SECRET) {
-  console.error("Set DISCORD_BOT_TOKEN, BRAIN_URL and BRAIN_SHARED_SECRET");
+if (!DISCORD_BOT_TOKEN || !BRAIN_URL || !BRAIN_SHARED_SECRET || !STT_URL || !STT_API_KEY) {
+  console.error("Set DISCORD_BOT_TOKEN, BRAIN_URL, BRAIN_SHARED_SECRET, STT_URL and STT_API_KEY");
   process.exit(1);
 }
 const auth = { Authorization: `Bearer ${BRAIN_SHARED_SECRET}` };
@@ -34,6 +37,22 @@ async function brainChat(body) {
   return r.json();
 }
 
+async function transcribeAudio(wav) {
+  const form = new FormData();
+  form.set("file", new Blob([wav], { type: "audio/wav" }), "speech.wav");
+  const r = await fetch(STT_URL, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${STT_API_KEY}` },
+    body: form,
+  });
+  if (!r.ok) {
+    const detail = await r.text().catch(() => "");
+    throw new Error(`speech recognition ${r.status}: ${detail.slice(0, 300)}`);
+  }
+  const result = await r.json();
+  return String(result.text ?? "").trim();
+}
+
 // ---------- text ----------
 client.on(Events.MessageCreate, async (msg) => {
   if (msg.author.bot) return;
@@ -41,7 +60,7 @@ client.on(Events.MessageCreate, async (msg) => {
   const isDm = !msg.guild;
   const listening = LISTEN_CHANNELS.includes(msg.channelId);
   if (!mentioned && !isDm && !listening) return;
-  const text = msg.content.replace(/<@!?\d+>/g, "").trim();
+  const text = msg.content.replace(/<@!?\\d+>/g, "").trim();
   if (!text) return;
 
   if (msg.guild && /^(join|join vc|come here)$/i.test(text)) return joinUser(msg);
@@ -98,15 +117,18 @@ async function listen(conn, vc, userId, state) {
   if (pcm.length < 48000 * 4 * 0.6) return; // under ~0.6s: ignore
   const wav = pcmToWav(pcm, 48000, 2);
   const member = vc.guild.members.cache.get(userId);
-  const form = new FormData();
-  form.set("audio", new Blob([wav], { type: "audio/wav" }), "speech.wav");
-  form.set("channelId", vc.id);
-  form.set("author", member?.displayName ?? "someone");
+  const author = member?.displayName ?? "someone";
+
   try {
-    const r = await fetch(`${BRAIN_URL}/api/public/brain/voice`, { method: "POST", headers: auth, body: form });
-    if (!r.ok) throw new Error(`brain ${r.status}`);
-    const { transcript, reply, audio } = await r.json();
-    if (transcript) console.log(`[voice] ${member?.displayName}: ${transcript} -> ${reply}`);
+    const transcript = await transcribeAudio(wav);
+    if (transcript.length < 2) return;
+    const { reply, audio } = await brainChat({
+      channelId: vc.id,
+      author,
+      text: transcript,
+      speak: true,
+    });
+    console.log(`[voice] ${author}: ${transcript} -> ${reply}`);
     if (audio) enqueue(state, Buffer.from(audio, "base64"));
   } catch (e) {
     console.error(e);
