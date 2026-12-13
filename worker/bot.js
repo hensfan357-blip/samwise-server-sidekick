@@ -15,6 +15,13 @@ const {
   STT_URL, STT_API_KEY,
 } = process.env;
 const LISTEN_CHANNELS = (process.env.LISTEN_CHANNEL_IDS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+
+// SAM clarity controls. Lower pitch slightly and slow speech without making it muddy.
+// Railway overrides: SAM_PITCH_SEMITONES (default -1) and SAM_SPEECH_SPEED (default 0.92).
+const SAM_PITCH_SEMITONES = Math.max(-4, Math.min(4, Number.parseFloat(process.env.SAM_PITCH_SEMITONES ?? "-1") || 0));
+const SAM_SPEECH_SPEED = Math.max(0.75, Math.min(1.15, Number.parseFloat(process.env.SAM_SPEECH_SPEED ?? "0.92") || 0.92));
+const SAM_PITCH_FACTOR = 2 ** (SAM_PITCH_SEMITONES / 12);
+const SAM_AUDIO_FILTER = `asetrate=22050*${SAM_PITCH_FACTOR},aresample=48000,atempo=${1 / SAM_PITCH_FACTOR},atempo=${SAM_SPEECH_SPEED}`;
 if (!DISCORD_BOT_TOKEN || !BRAIN_URL || !BRAIN_SHARED_SECRET) {
   console.error("Set DISCORD_BOT_TOKEN, BRAIN_URL and BRAIN_SHARED_SECRET");
   process.exit(1);
@@ -110,6 +117,14 @@ async function joinUser(msg) {
       selfDeaf: false,
     });
 
+    // Log every handshake transition so Railway shows where Discord voice setup stalls.
+    conn.on("stateChange", (oldState, newState) => {
+      console.log(`[voice] State: ${oldState.status} -> ${newState.status}`);
+    });
+    conn.on("error", (error) => {
+      console.error("[voice] Connection error:", error);
+    });
+
     // Don't claim success until Discord confirms the voice connection is ready.
     await entersState(conn, VoiceConnectionStatus.Ready, 20_000);
 
@@ -134,10 +149,16 @@ async function joinUser(msg) {
     });
 
     console.log(`[voice] Connected to ${vc.name} in ${vc.guild.name}`);
-    return msg.reply(`Joined ${vc.name}. I'm listening.`);
+    return msg.reply("Yeah boi im connected");
   } catch (error) {
-    console.error("[voice] Failed to join:", error);
-    getVoiceConnection(vc.guild.id)?.destroy();
+    const current = getVoiceConnection(vc.guild.id);
+    console.error("[voice] Failed to join:", {
+      name: error?.name,
+      message: error?.message,
+      state: current?.state?.status ?? "no connection",
+      stack: error?.stack,
+    });
+    current?.destroy();
     return msg.reply("I couldn't connect to that voice channel. Check my voice permissions and the Railway logs.");
   }
 }
@@ -196,7 +217,7 @@ function playNext(state) {
   const wav = state.queue.shift();
   if (!wav) return;
   // SAM renders 22.05kHz 8-bit mono; ffmpeg converts it to what Discord wants.
-  const ff = spawn(ffmpegPath, ["-i", "pipe:0", "-f", "s16le", "-ar", "48000", "-ac", "2", "pipe:1"], { stdio: ["pipe", "pipe", "ignore"] });
+  const ff = spawn(ffmpegPath, ["-i", "pipe:0", "-af", SAM_AUDIO_FILTER, "-f", "s16le", "-ar", "48000", "-ac", "2", "pipe:1"], { stdio: ["pipe", "pipe", "ignore"] });
   Readable.from(wav).pipe(ff.stdin);
   state.player.play(createAudioResource(ff.stdout, { inputType: StreamType.Raw }));
 }
