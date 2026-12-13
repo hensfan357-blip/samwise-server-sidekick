@@ -49,7 +49,7 @@ export async function think(channelId: string, author: string, text: string, voi
     `Personality: ${s.personality}`,
     `Your goal: ${s.goal}`,
     voice
-      ? "You are speaking out loud in a voice channel through a retro speech synthesizer: reply in 1-3 short plain sentences, no emojis, no markdown, no links."
+      ? "You are speaking out loud in a busy Discord voice channel through a retro speech synthesizer. Be concise and only respond to the latest speaker. Use at most ONE short sentence (12 words maximum). Do not narrate, repeat yourself, greet everyone, or add unsolicited commentary. If no useful response is needed, reply with exactly [SILENCE]. No emojis, markdown, or links."
       : "Keep replies under 1500 characters. Discord markdown is fine.",
     "Messages are prefixed with the speaker's name.",
   ].join("\n");
