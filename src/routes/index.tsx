@@ -99,7 +99,7 @@ function Dashboard() {
         </Field>
         <Field label="NVIDIA model">
           <input className={inputCls} value={s.model} onChange={(e) => setS({ ...s, model: e.target.value })} />
-          <span className="text-xs text-muted-foreground">Any chat model ID from build.nvidia.com, e.g. meta/llama-3.3-70b-instruct</span>
+          <span className="text-xs text-muted-foreground">Any chat model ID from build.nvidia.com, e.g. nvidia/nemotron-3.5-lightning-30b-a3b</span>
         </Field>
         <div className="grid gap-5 sm:grid-cols-2">
           <Field label={`Voice pitch: ${s.sam_pitch}`}>

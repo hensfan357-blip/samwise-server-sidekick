@@ -1,0 +1,2 @@
+alter table public.bot_settings alter column model set default 'nvidia/nemotron-3.5-lightning-30b-a3b';
+update public.bot_settings set model = 'nvidia/nemotron-3.5-lightning-30b-a3b' where id = 1 and model = 'meta/llama-3.3-70b-instruct';

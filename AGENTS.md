@@ -28,3 +28,11 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Architecture
+- Two halves: this app is the "brain" (dashboard, NVIDIA chat, SAM TTS, speech-to-text, /chat interactions); `worker/` is a separate Node discord.js process deployed off-Lovable — why: Workers can't hold Discord gateway/voice connections.
+- Worker → brain calls hit `/api/public/brain/*` with `Authorization: Bearer BRAIN_SHARED_SECRET` — why: public routes must verify the caller.
+- Chat model calls go to NVIDIA's OpenAI-compatible API with `chat_template_kwargs.enable_thinking=false` — why: reasoning models otherwise return empty content.
+- SAM TTS runs server-side via `sam-js` `wav()`; speech-to-text uses the AI Gateway transcription default.
+- Slow /chat replies use a deferred response + `runAfterResponse` (AsyncLocalStorage over the Worker ctx set in src/server.ts) — why: Discord requires an answer within 3s.
+- Dashboard writes check the DASHBOARD_PASSWORD secret; tables have RLS on with no policies and are only touched through the server admin client.

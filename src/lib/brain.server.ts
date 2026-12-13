@@ -63,6 +63,8 @@ export async function think(channelId: string, author: string, text: string, voi
       model: s.model,
       max_tokens: voice ? 160 : 600,
       temperature: 0.8,
+      // Reasoning models otherwise spend the whole budget thinking and return no reply.
+      chat_template_kwargs: { enable_thinking: false },
       messages: [
         { role: "system", content: system },
         ...history,
@@ -75,7 +77,8 @@ export async function think(channelId: string, author: string, text: string, voi
     throw new Error(`NVIDIA API returned ${res.status}`);
   }
   const json = (await res.json()) as { choices?: { message?: { content?: string } }[] };
-  const reply = (json.choices?.[0]?.message?.content ?? "").trim() || "...";
+  const reply =
+    (json.choices?.[0]?.message?.content ?? "").replace(/<think>[\s\S]*?<\/think>/g, "").trim() || "...";
 
   await supabaseAdmin.from("chat_messages").insert([
     { channel_id: channelId, role: "user", author, content: text },
@@ -101,7 +104,7 @@ export function toBase64(bytes: Uint8Array) {
 
 export async function hear(audio: Blob): Promise<string> {
   const r = await transcribeAudio({ model: "openai/gpt-transcribe", file: audio });
-  return r.text.trim();
+  return (typeof r === "string" ? r : r.text).trim();
 }
 
 export function checkWorkerAuth(request: Request) {
