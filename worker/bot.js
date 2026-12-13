@@ -175,6 +175,7 @@ async function listen(conn, vc, userId, state) {
       speak: true,
     });
     console.log(`[voice] ${author}: ${transcript} -> ${reply}`);
+    if (reply.trim() === "[SILENCE]") return;
     if (audio && state.queue.length === 0) enqueue(state, Buffer.from(audio, "base64"));
   } catch (e) {
     console.error(e);
