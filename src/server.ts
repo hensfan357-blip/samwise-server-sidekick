@@ -50,6 +50,10 @@ function isH3SwallowedErrorBody(body: string): boolean {
 // twice and renders garbled.
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
+    // Cloudflare Workers exposes deployment secrets on `env`, not process.env.
+    // Mirror bindings so existing server routes can read BRAIN_SHARED_SECRET and other secrets.
+    if (env && typeof env === "object") Object.assign(process.env, env);
+
     try {
       const handler = await getServerEntry();
       const response = await execContext.run(
