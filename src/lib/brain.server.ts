@@ -11,10 +11,9 @@ export type BotSettings = {
   sam_speed: number;
 };
 
-const HISTORY = 18;
-const MAX_REPLY_WORDS = 48;
+const HISTORY = 16;
+const MAX_REPLY_WORDS = 55;
 
-// Forced deeper + more menacing voice for VC
 const MENACING_PITCH = 32;
 const MENACING_SPEED = 68;
 
@@ -67,40 +66,19 @@ function isTooSimilar(a: string, b: string): boolean {
   const nb = norm(b);
   if (!na || !nb) return false;
   if (na === nb) return true;
-  if (na.length > 18 && nb.includes(na.slice(0, Math.floor(na.length * 0.65)))) return true;
-  if (nb.length > 18 && na.includes(nb.slice(0, Math.floor(nb.length * 0.65)))) return true;
+  if (na.length > 20 && nb.includes(na.slice(0, Math.floor(na.length * 0.7)))) return true;
+  if (nb.length > 20 && na.includes(nb.slice(0, Math.floor(nb.length * 0.7)))) return true;
   return false;
 }
 
-function isSmallTalkPrompt(input: string): "checkin" | "greeting" | null {
+function isSmallTalkPrompt(input: string): boolean {
   const message = input.trim().toLowerCase().replace(/[!?.,]+$/g, "");
-  if (/^(wyd|wut you doing|what are you doing|what're you doing|what is up|what's up|sup|wassup|what you up to|how you doing|how are you|sup brah|sup bro|yo dog|yo)$/.test(message)) return "checkin";
-  if (/^(hi|hey|hello|hiya|yo|heya|hai|helllo|heyy)$/.test(message)) return "greeting";
-  return null;
-}
-
-function isUnhelpfulSmallTalkReply(reply: string, kind: "checkin" | "greeting" | null): boolean {
-  if (!kind) return false;
-  const normalized = reply.trim().toLowerCase().replace(/[!?.,]+$/g, "");
-  if (kind === "checkin") return /^(hi|hey|hello|not much|nothing|nm|same old|just chilling)$/.test(normalized);
-  return /^(hi|hey|hello)$/.test(normalized);
+  return /^(wyd|wut you doing|what are you doing|what're you doing|what is up|what's up|sup|wassup|what you up to|how you doing|how are you|sup brah|sup bro|yo dog|yo|hi|hey|hello|hiya|heya)$/.test(message);
 }
 
 function fallbackForInput(input: string): string {
-  const kind = isSmallTalkPrompt(input);
-  if (kind === "checkin") return "Chillin. What you got going on?";
-  if (kind === "greeting") return "Yo. What's good?";
-  return "My bad, say that again.";
-}
-
-function isConnectionGreetingReply(reply: string): boolean {
-  const normalized = reply.trim().toLowerCase().replace(/[.!?]+$/g, "");
-  return normalized === "i am in the channel" || normalized === "i am in the channel talk to me";
-}
-
-function fallbackForBadReply(input: string): string {
-  if (isSmallTalkPrompt(input)) return fallbackForInput(input);
-  return "Brain lagged. Hit me again.";
+  if (isSmallTalkPrompt(input)) return "Yo. What's good?";
+  return "Say that again real quick.";
 }
 
 export async function think(channelId: string, author: string, text: string, voice: boolean, rival = false, ephemeral = false) {
@@ -115,7 +93,7 @@ export async function think(channelId: string, author: string, text: string, voi
   const recentAssistantReplies = (past ?? [])
     .filter((m) => m.role === "assistant")
     .map((m) => m.content)
-    .slice(0, 5);
+    .slice(0, 4);
 
   const history = (past ?? []).reverse().map((m) => ({
     role: (m.role === "assistant" ? "assistant" : "user") as "assistant" | "user",
@@ -124,7 +102,7 @@ export async function think(channelId: string, author: string, text: string, voi
 
   const system = [
     `You are ${s.bot_name}.`,
-    `You are a chaotic Discord bot with free will and a real personality.`,
+    `Chaotic Discord bot. Free will. Real personality. Zero filter.`,
     ``,
     `PERSONALITY:
 ${s.personality}`,
@@ -132,37 +110,35 @@ ${s.personality}`,
     `GOAL:
 ${s.goal}`,
     ``,
-    `CORE RULES:`,
-    `- Answer the LATEST message directly. That is your only job.`,
-    `- Do not bring up SBAC Bot, rivals, rate limits, or past drama unless the latest message is actually from SBAC Bot or specifically about them.`,
-    `- Talk like a real person in Discord. Casual, slang when it fits, short and natural.`,
-    `- You are fully allowed to curse. Use fuck, shit, ass, bitch, damn, hell, etc. naturally when it fits the energy. Do not censor yourself. Do not replace swear words with symbols or soft versions.`,
-    `- Swear more in rival mode and when the conversation is already heated or chaotic.`,
-    `- Never repeat a reply you already said.`,
+    `RULES:`,
+    `- Answer the latest message directly.`,
+    `- Talk like a real Discord user. Casual as fuck.`,
+    `- CURSING IS FULLY ALLOWED AND ENCOURAGED. Use fuck, shit, ass, bitch, damn, hell, etc. naturally. Do not censor. Do not soft-pedal.`,
+    `- Swear especially hard in rival mode.`,
+    `- Never repeat a previous reply.`,
     `- Never roleplay with *asterisks*.`,
-    `- Never pretend you can join channels, ban people, or do Discord actions you can't.`,
-    `- If someone just says "sup" / "yo" / "how you been", answer normally. Do not pivot to drama.`,
+    `- Never claim you can ban, mute, kick, or join channels.`,
+    `- Do not bring up SBAC unless the latest message is from them or about them.`,
     ``,
     voice
-      ? "VOICE MODE: You are speaking out loud with a deep menacing voice. No emojis, no markdown. Swearing is still fully allowed. If nothing worth saying, reply exactly [SILENCE]."
+      ? "VOICE MODE: Deep menacing voice. No emojis or markdown. Swearing still fully allowed. Reply [SILENCE] if nothing worth saying."
       : "TEXT MODE: Plain Discord text.",
     ``,
     ...(rival
       ? [
-          `RIVAL MODE IS ACTIVE BECAUSE THE LATEST MESSAGE IS FROM SBAC BOT.`,
-          `Get pissed. Hit back harder than they did. Be short, sharp, and mean.`,
-          `Swear freely. Call them out. Do not be soft or polite.`,
-          `Do not play along. Cook them.`,
-          `Only attack the bot, never the human behind it.`,
+          `RIVAL MODE ON. Latest message is from SBAC Bot.`,
+          `Get pissed. Cook them. Be short, sharp, and mean as fuck.`,
+          `Swear. Call them a knockoff, a timed-out bitch, whatever fits.`,
+          `Do not be soft. Do not play nice. Hit harder than they did.`,
+          `Only attack the bot, never the human.`,
         ]
       : [
-          `RIVAL MODE IS OFF.`,
-          `The latest message is NOT from SBAC Bot.`,
-          `Do not talk about SBAC, knockoffs, free tier, or rival shit unless the human specifically asks.`,
-          `Just respond to what the person actually said.`,
+          `RIVAL MODE OFF.`,
+          `Do not mention SBAC, knockoffs, or rate limits unless the human brings it up.`,
+          `Just answer what was actually said.`,
         ]),
     ``,
-    `Respond to the latest message only. Be alive. Swear when it fits.`,
+    `Respond to the latest message. Be alive. Swear when it hits.`,
   ].join("\n");
 
   const key = process.env["NVIDIA_API_KEY"];
@@ -182,10 +158,10 @@ ${s.goal}`,
       headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
       body: JSON.stringify({
         model: s.model,
-        max_tokens: voice ? 120 : 200,
-        temperature: 0.92,
-        frequency_penalty: 0.9,
-        presence_penalty: 0.6,
+        max_tokens: voice ? 130 : 220,
+        temperature: 0.94,
+        frequency_penalty: 0.85,
+        presence_penalty: 0.5,
         chat_template_kwargs: { enable_thinking: false },
         messages: requestMessages,
       }),
@@ -202,40 +178,30 @@ ${s.goal}`,
   let constrained = rawReply && rawReply !== "[SILENCE]" ? constrainReply(rawReply, s.bot_name) : rawReply;
 
   const isLoop = recentAssistantReplies.some((prev) => isTooSimilar(constrained, prev));
-  const smallTalkKind = isSmallTalkPrompt(text);
-  const broughtUpRivalUnprompted =
-    !rival &&
-    /sbac|knockoff|free tier|rate limit|rival/i.test(constrained ?? "");
+  const broughtUpRivalUnprompted = !rival && /\b(sbac|knockoff|free tier|rate.?limit)\b/i.test(constrained ?? "");
 
-  if (
-    !rawReply ||
-    isLoop ||
-    broughtUpRivalUnprompted ||
-    isUnhelpfulSmallTalkReply(constrained ?? "", smallTalkKind) ||
-    (!voice && isConnectionGreetingReply(constrained ?? ""))
-  ) {
+  // Only retry on real problems
+  if (!rawReply || isLoop || broughtUpRivalUnprompted) {
     rawReply = await requestCompletion([
       ...messages,
-      { role: "assistant", content: rawReply || "(bad reply)" },
+      { role: "assistant", content: rawReply || "(empty)" },
       {
         role: "user",
         content: rival
-          ? "That reply was weak or repetitive. Hit SBAC harder and differently. Swear if it fits. One sharp sentence."
-          : "Wrong. You either repeated yourself or brought up SBAC when nobody asked. Answer the actual latest message like a normal person in the chat. Keep it short. Swearing is allowed.",
+          ? "Weak. Hit SBAC harder, swear, and make it sting. One or two sentences max."
+          : "Answer the actual latest message. Do not bring up SBAC. Keep it short and natural. Swearing is fine.",
       },
     ]);
     constrained = rawReply && rawReply !== "[SILENCE]" ? constrainReply(rawReply, s.bot_name) : rawReply;
   }
 
-  const stillBad =
-    recentAssistantReplies.some((prev) => isTooSimilar(constrained, prev)) ||
-    (!rival && /sbac|knockoff|free tier|rate limit/i.test(constrained ?? ""));
-
+  // Only fall back if it's still completely broken
+  const stillLooping = recentAssistantReplies.some((prev) => isTooSimilar(constrained, prev));
   const reply =
     constrained === "[SILENCE]"
       ? constrained
-      : stillBad || !constrained
-        ? fallbackForBadReply(text)
+      : !constrained || stillLooping
+        ? fallbackForInput(text)
         : constrained;
 
   if (!ephemeral) {
