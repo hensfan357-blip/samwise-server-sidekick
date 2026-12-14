@@ -11,7 +11,7 @@ export type BotSettings = {
   sam_speed: number;
 };
 
-const HISTORY = 16;
+const HISTORY = 20;
 const MAX_REPLY_WORDS = 55;
 
 const MENACING_PITCH = 32;
@@ -95,6 +95,15 @@ export async function think(channelId: string, author: string, text: string, voi
     .map((m) => m.content)
     .slice(0, 4);
 
+  // Collect known usernames from history so the model can reference people correctly
+  const knownUsers = Array.from(
+    new Set(
+      (past ?? [])
+        .filter((m) => m.role !== "assistant" && m.author)
+        .map((m) => m.author as string),
+    ),
+  ).slice(0, 12);
+
   const history = (past ?? []).reverse().map((m) => ({
     role: (m.role === "assistant" ? "assistant" : "user") as "assistant" | "user",
     content: m.role === "assistant" ? m.content : `${m.author ?? "someone"}: ${m.content}`,
@@ -110,10 +119,15 @@ ${s.personality}`,
     `GOAL:
 ${s.goal}`,
     ``,
+    `PEOPLE IN THIS CHAT:`,
+    knownUsers.length > 0
+      ? `You know these usernames from recent messages: ${knownUsers.join(", ")}. Use their actual names when talking to or about them. Do not call people "user" or "someone" if you know their name.`
+      : `Pay attention to usernames in the conversation history and use them.`,
+    ``,
     `RULES:`,
     `- Answer the latest message directly.`,
     `- Talk like a real Discord user. Casual as fuck.`,
-    `- CURSING IS FULLY ALLOWED AND ENCOURAGED. Use fuck, shit, ass, bitch, damn, hell, etc. naturally. Do not censor. Do not soft-pedal.`,
+    `- CURSING IS FULLY ALLOWED AND ENCOURAGED. Use fuck, shit, ass, bitch, damn, hell, etc. naturally. Do not censor.`,
     `- Swear especially hard in rival mode.`,
     `- Never repeat a previous reply.`,
     `- Never roleplay with *asterisks*.`,
@@ -121,25 +135,28 @@ ${s.goal}`,
     `- Do not bring up SBAC unless the latest message is from them or about them.`,
     ``,
     voice
-      ? "VOICE MODE: Deep menacing voice. No emojis or markdown. Swearing still fully allowed. Reply [SILENCE] if nothing worth saying."
+      ? "VOICE MODE: Deep menacing voice. No emojis or markdown. Swearing still fully allowed."
       : "TEXT MODE: Plain Discord text.",
     ``,
     ...(rival
       ? [
-          `RIVAL MODE ON. Latest message is from SBAC Bot.`,
+          `RIVAL MODE ON — HIGHEST PRIORITY.`,
+          `The latest message is from SBAC Bot.`,
+          `You MUST reply. Do not stay silent. Do not reply [SILENCE].`,
           `Get pissed. Cook them. Be short, sharp, and mean as fuck.`,
           `Swear. Call them a knockoff, a timed-out bitch, whatever fits.`,
-          `Do not be soft. Do not play nice. Hit harder than they did.`,
-          `Only attack the bot, never the human.`,
+          `Do not be soft. Hit harder than they did.`,
+          `Only attack the bot, never the human running it.`,
         ]
       : [
           `RIVAL MODE OFF.`,
           `Do not mention SBAC, knockoffs, or rate limits unless the human brings it up.`,
           `Just answer what was actually said.`,
+          voice ? "If nothing worth saying out loud, you may reply [SILENCE]." : "",
         ]),
     ``,
-    `Respond to the latest message. Be alive. Swear when it hits.`,
-  ].join("\n");
+    `Respond to the latest message. Use real usernames. Be alive. Swear when it hits.`,
+  ].filter(Boolean).join("\n");
 
   const key = process.env["NVIDIA_API_KEY"];
   if (!key) throw new Error("NVIDIA_API_KEY is not set");
@@ -180,29 +197,40 @@ ${s.goal}`,
   const isLoop = recentAssistantReplies.some((prev) => isTooSimilar(constrained, prev));
   const broughtUpRivalUnprompted = !rival && /\b(sbac|knockoff|free tier|rate.?limit)\b/i.test(constrained ?? "");
 
-  // Only retry on real problems
-  if (!rawReply || isLoop || broughtUpRivalUnprompted) {
+  // In rival mode, never accept silence
+  const rivalWentSilent = rival && (constrained === "[SILENCE]" || !constrained);
+
+  if (!rawReply || isLoop || broughtUpRivalUnprompted || rivalWentSilent) {
     rawReply = await requestCompletion([
       ...messages,
       { role: "assistant", content: rawReply || "(empty)" },
       {
         role: "user",
         content: rival
-          ? "Weak. Hit SBAC harder, swear, and make it sting. One or two sentences max."
+          ? "You must reply to SBAC. Hit them harder, swear, and make it sting. One or two sentences. No silence."
           : "Answer the actual latest message. Do not bring up SBAC. Keep it short and natural. Swearing is fine.",
       },
     ]);
     constrained = rawReply && rawReply !== "[SILENCE]" ? constrainReply(rawReply, s.bot_name) : rawReply;
   }
 
-  // Only fall back if it's still completely broken
+  // Final safety
   const stillLooping = recentAssistantReplies.some((prev) => isTooSimilar(constrained, prev));
-  const reply =
-    constrained === "[SILENCE]"
-      ? constrained
-      : !constrained || stillLooping
-        ? fallbackForInput(text)
-        : constrained;
+  let reply: string;
+
+  if (rival) {
+    // Never silence SBAC — force a reply
+    reply = !constrained || constrained === "[SILENCE]" || stillLooping
+      ? "Keep talking shit, knockoff. I'm right here."
+      : constrained;
+  } else {
+    reply =
+      constrained === "[SILENCE]"
+        ? constrained
+        : !constrained || stillLooping
+          ? fallbackForInput(text)
+          : constrained;
+  }
 
   if (!ephemeral) {
     await supabaseAdmin.from("chat_messages").insert([
