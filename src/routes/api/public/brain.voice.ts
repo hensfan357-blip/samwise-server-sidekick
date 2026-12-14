@@ -18,6 +18,8 @@ export const Route = createFileRoute("/api/public/brain/voice")({
         const authorId = String(form.get("authorId") ?? "").slice(0, 32);
         const isBot = String(form.get("isBot") ?? "false").toLowerCase() === "true";
         const applicationId = String(form.get("applicationId") ?? "").slice(0, 32);
+        // Optional: worker can tell us if SBAC is currently in the same VC
+        const sbacInChannel = String(form.get("sbacInChannel") ?? "false").toLowerCase() === "true";
 
         if (!(audio instanceof Blob) || !channelId) {
           return new Response("Bad request", { status: 400 });
@@ -33,24 +35,30 @@ export const Route = createFileRoute("/api/public/brain/voice")({
           return Response.json({ transcript, reply: null, audio: null });
         }
 
-        // Auto-detect SBAC Bot for rival mode
+        // Strong SBAC detection
         const isRival =
           applicationId === SBAC_APP_ID ||
           authorId === SBAC_APP_ID ||
-          (isBot && /sbac/i.test(author));
+          (isBot && /sbac/i.test(author)) ||
+          /sbac bot/i.test(author);
 
-        // Build a clearer speaker label so the model knows exactly who is talking
+        // Clear speaker label so the model knows exactly who is talking
         let speakerLabel = author;
         if (isRival) {
-          speakerLabel = `SBAC Bot (rival)`;
+          speakerLabel = "SBAC Bot (rival)";
         } else if (isBot) {
           speakerLabel = `${author} (bot)`;
         }
 
+        // If SBAC is in the VC (even if not the current speaker), make the model aware
+        const contextNote = sbacInChannel && !isRival
+          ? " [Note: SBAC Bot is also currently in this voice channel]"
+          : "";
+
         const { reply, settings } = await think(
           channelId,
           speakerLabel,
-          transcript,
+          transcript + contextNote,
           true, // voice
           isRival,
           false,
@@ -58,7 +66,7 @@ export const Route = createFileRoute("/api/public/brain/voice")({
 
         // Don't speak silence
         if (!reply || reply === "[SILENCE]") {
-          return Response.json({ transcript, reply: null, audio: null });
+          return Response.json({ transcript, reply: null, audio: null, rival: isRival });
         }
 
         return Response.json({
