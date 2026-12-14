@@ -225,6 +225,7 @@ async function joinUser(msg) {
         author: client.user.username,
         text: 'For a voice connection test, say exactly: "I am in the channel. Talk to me." Do not add anything else.',
         voice: true,
+        ephemeral: true,
       });
       console.log(`[voice] Playing Piper join greeting: ${reply}`);
       enqueue(state, await synthesizeSpeech(reply));
