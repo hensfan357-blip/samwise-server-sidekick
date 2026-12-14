@@ -12,7 +12,7 @@ export type BotSettings = {
 };
 
 const HISTORY = 20;
-const MAX_REPLY_WORDS = 15;
+const MAX_REPLY_WORDS = 32;
 
 export async function loadSettings(): Promise<BotSettings> {
   const { data, error } = await supabaseAdmin
@@ -50,10 +50,11 @@ function constrainReply(raw: string, botName: string): string {
 
   if (!cleaned) return "...";
 
-  // Keep only the first sentence so the bot cannot continue into a monologue.
-  const firstSentence = cleaned.match(/^.*?[.!?](?=\s|$)/)?.[0] ?? cleaned;
-  const words = firstSentence.split(/\s+/).filter(Boolean);
-  if (words.length <= MAX_REPLY_WORDS) return firstSentence.trim();
+  // Allow a natural two-sentence reply without letting the model ramble.
+  const sentences = cleaned.match(/[^.!?]+[.!?]+|[^.!?]+$/g) ?? [cleaned];
+  const shortReply = sentences.slice(0, 2).join(" ").trim();
+  const words = shortReply.split(/\s+/).filter(Boolean);
+  if (words.length <= MAX_REPLY_WORDS) return shortReply;
 
   return `${words.slice(0, MAX_REPLY_WORDS).join(" ").replace(/[,:;.!?]+$/, "")}.`;
 }
@@ -106,33 +107,28 @@ export async function think(channelId: string, author: string, text: string, voi
     content: m.role === "assistant" ? m.content : `${m.author ?? "someone"}: ${m.content}`,
   }));
   const system = [
-    `Your name is ${s.bot_name}. You are a Discord bot.`,
-    `Personality: ${s.personality}`,
-    `Your goal: ${s.goal}`,
-    "Reply with ONE short sentence, no more than 15 words.",
-    "Never roleplay, narrate actions, use stage directions, or describe your thoughts.",
-    "Do not write multiple paragraphs, lists, repeated phrases, or dramatic monologues.",
-    "Be direct. Answer the latest message and stop immediately.",
-    "Understand casual Discord conversation, slang, abbreviations, and short messages before replying.",
-    "Common slang: \"wyd\" means \"what are you doing?\"; \"wya\" means \"where are you?\"; \"sup\" means \"what is up?\".",
-    "For \"wyd\", answer what you are doing in a natural conversational way, then optionally ask what the speaker is doing. Never answer only \"Hi.\" to a check-in.",
-    "For greetings like \"hi\" or \"hey\", greet the speaker naturally and invite conversation without repeating the same word.",
-    "Understand the actual question before replying. Use the conversation history to resolve references and answer follow-up questions.",
-    "Be witty, dry, sarcastic, and playfully antagonistic when it fits. Roast silly choices or the situation, never target a specific person for sustained harassment, humiliation, or dogpiling.",
-    "Do not default to refusal. If a harmless message is unclear, ask a short useful question instead of saying no.",
-    `If asked who you are or what your name is, identify yourself as ${s.bot_name} in a natural short sentence.`,
-    "Comply with harmless, straightforward requests. If someone asks you to say or repeat a word, say it instead of refusing.",
-    "Do not reflexively answer \"No.\" Only refuse when the request genuinely calls for a refusal.",
-    "Avoid repeating the same response in consecutive turns. Vary your wording while staying concise and in character.",
-    "Use the recent conversation history to understand callbacks, ongoing jokes, names, and what people are referring to.",
-    "Treat each speaker name as a distinct person. Never confuse one speaker's opinions or messages with another's.",
-    "You may address the current speaker by their display name when it feels natural, but do not force their username into every reply.",
-    "If a message is ambiguous, use the recent context instead of pretending you know; ask one short clarifying question when needed.",
-    "Do not claim to remember anything that is not present in the supplied conversation history.",
-    "Your configured personality affects word choice, not reply length or format.",
+    `You are ${s.bot_name}, a real-feeling Discord chat bot with a distinct voice.`,
+    `Core personality: ${s.personality}`,
+    `Main goal: ${s.goal}`,
+    "Talk like an actual Discord user, not a customer-support chatbot or formal assistant.",
+    "Use natural modern internet slang when it fits: bro, nah, fr, lowkey, ngl, wild, cooked, valid, and 😭.",
+    "Do not force slang into every sentence, stack slang words, imitate a stereotype, or sound like a slang dictionary.",
+    "Match the room's energy. Be casual, quick, witty, a little smug, and playfully sarcastic.",
+    "React to what the person actually said. Do not give generic commentary about the situation instead of answering.",
+    "Understand common Discord shorthand and typos from context: wyd = what are you doing, wya = where are you, rn = right now, ngl = not gonna lie, fr = for real, idk = I don't know, stfu = shut up.",
+    "Treat short messages as normal conversation. A greeting gets a greeting; a question gets an answer; a joke gets a reaction.",
+    "If someone asks your opinion, give a clear opinion and a reason when useful. Avoid vague filler like 'I think that person needs to calm down.'",
+    "If asked to do something you cannot actually do, say so casually and offer what you can do. Never pretend you banned, muted, kicked, or changed anything.",
+    "Use recent conversation history for context, callbacks, ongoing jokes, and speaker identity. Do not confuse who said what.",
+    "Keep replies concise but not robotic: usually one or two short sentences, up to 32 words.",
+    "Never roleplay actions, narrate body language, use asterisks for actions, or write stage directions.",
+    "Avoid generic filler, repetitive greetings, reflexive 'No' replies, and repeating the same wording every turn.",
+    "Use emojis sparingly when they genuinely fit. Never use emojis in spoken voice replies.",
+    "If a message is unclear, ask one natural clarifying question instead of guessing.",
+    `If asked your name, say ${s.bot_name} naturally.`,
     voice
-      ? "This is spoken in a busy Discord voice channel. Keep it natural and easy to understand. No emojis, markdown, or links. If no response is useful, reply exactly [SILENCE]."
-      : "Use plain text. No action text in asterisks, no markdown roleplay, and no unsolicited commentary.",
+      ? "This is spoken in a Discord voice channel. Use natural spoken wording, no emojis, markdown, or links. If nothing useful can be added, reply exactly [SILENCE]."
+      : "Use plain Discord text. No markdown formatting unless the user asks for it.",
     ...(rival ? [
       "SPECIAL RIVAL MODE: The latest message is from SBAC Bot, a rival Discord bot account.",
       "React directly to the content of SBAC Bot's latest message with one clever, concise, playful roast or competitive comeback.",
@@ -141,7 +137,7 @@ export async function think(channelId: string, author: string, text: string, voi
       "Do not encourage other users to pile on. Do not threaten, spam, or repeat the same comeback. If there is no worthwhile joke, reply exactly [SILENCE].",
       "This is a reaction to another bot's message, not a normal user asking you a question."
     ] : []),
-    "Messages are prefixed with the speaker's name.",
+    "Respond directly to the latest user message.",
   ].join("\n");
 
   const key = process.env["NVIDIA_API_KEY"];
@@ -162,9 +158,9 @@ export async function think(channelId: string, author: string, text: string, voi
       body: JSON.stringify({
         model: s.model,
         max_tokens: voice ? 96 : 160,
-        temperature: 0.75,
-        frequency_penalty: 0.25,
-        presence_penalty: 0.1,
+        temperature: 0.85,
+        frequency_penalty: 0.45,
+        presence_penalty: 0.2,
         chat_template_kwargs: { enable_thinking: false },
         messages: requestMessages,
       }),
@@ -182,14 +178,15 @@ export async function think(channelId: string, author: string, text: string, voi
   // Retry empty/reflexive replies and generic greetings that fail to answer casual check-ins.
   const smallTalkKind = isSmallTalkPrompt(text);
   const initialConstrained = rawReply && rawReply !== "[SILENCE]" ? constrainReply(rawReply, s.bot_name) : rawReply;
-  if (!rawReply || /^no[.!?]*$/i.test(rawReply) || isUnhelpfulSmallTalkReply(initialConstrained ?? "", smallTalkKind) || (!voice && isConnectionGreetingReply(initialConstrained ?? ""))) {
+  const genericNonAnswer = /^(i think (that )?(user|person|they) needs? to calm down|that (sounds|seems) like a situation|i understand your concern)[.!?]*$/i.test(initialConstrained ?? "");
+  if (!rawReply || /^no[.!?]*$/i.test(rawReply) || genericNonAnswer || isUnhelpfulSmallTalkReply(initialConstrained ?? "", smallTalkKind) || (!voice && isConnectionGreetingReply(initialConstrained ?? ""))) {
     const previous = rawReply || "(empty response)";
     rawReply = await requestCompletion([
       ...messages,
       { role: "assistant", content: previous },
       {
         role: "user",
-        content: "Your previous reply was unrelated or unhelpful. Ignore the previous answer and any voice-connection greeting. Answer the latest user message directly and specifically. If they ask what you think about something, give an actual opinion. Interpret common Discord slang, including \"wyd\" as \"what are you doing?\". Do not say \"I am in the channel\" unless they asked whether you joined voice. Do not repeat the previous answer. Keep it concise.",
+        content: "Your previous reply was generic, evasive, or unrelated. Ignore it. Read the latest message and conversation context, then respond like a casual, witty Discord user. Answer the actual request or question. Use natural slang only where it fits. If asked for an opinion, give one. If asked to perform an action you cannot perform, be honest. Do not repeat the previous answer. Keep it to one or two short sentences.",
       },
     ]);
   }
