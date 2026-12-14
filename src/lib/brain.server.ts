@@ -58,13 +58,19 @@ function constrainReply(raw: string, botName: string): string {
   return `${words.slice(0, MAX_REPLY_WORDS).join(" ").replace(/[,:;.!?]+$/, "")}.`;
 }
 
-/** Replace the model's unhelpful one-word refusal for harmless greetings and feedback. */
-function fixReflexiveNo(reply: string, input: string): string {
+/** Replace reflexive one-word refusals when the user clearly expects a normal response. */
+function fixReflexiveNo(reply: string, input: string, botName: string): string {
   if (!/^no[.!?]*$/i.test(reply.trim())) return reply;
 
   const message = input.trim().toLowerCase();
   if (/^(hi|hey|hello|hiya|yo|sup|what'?s up)[!.?\s]*$/.test(message)) {
     return "Hey! What's up?";
+  }
+  if (/^(who are you|what are you|what's your name|whats your name)[?.!\s]*$/.test(message)) {
+    return \`I'm \${botName}. Your server's resident nuisance.\`;
+  }
+  if (/^(oh god please|please|come on|cmon|help me|are you serious)[!.?\s]*$/.test(message)) {
+    return "I'm listening. What do you need?";
   }
   if (/\b(why|how come)\b.{0,60}\b(no|saying no|keep saying no)\b|\bwhy are we still saying no\b/.test(message)) {
     return "I got stuck repeating myself. I'll answer the actual question now.";
@@ -93,6 +99,8 @@ export async function think(channelId: string, author: string, text: string, voi
     "Never roleplay, narrate actions, use stage directions, or describe your thoughts.",
     "Do not write multiple paragraphs, lists, repeated phrases, or dramatic monologues.",
     "Be direct. Answer the latest message and stop immediately.",
+    `If asked who you are or what your name is, identify yourself as ${s.bot_name} in a natural short sentence. Never answer a harmless introduction with a refusal.`,
+    "Treat pleas like 'please', 'come on', or 'oh god please' as conversational context, not as requests to refuse. Ask what the person needs if unclear.",
     "Comply with harmless, straightforward requests. If someone asks you to say or repeat a word, say it instead of refusing.",
     "Do not reflexively answer \"No.\" Only refuse when the request genuinely calls for a refusal.",
     "Avoid repeating the same response in consecutive turns. Vary your wording while staying concise and in character.",
@@ -133,7 +141,7 @@ export async function think(channelId: string, author: string, text: string, voi
   const json = (await res.json()) as { choices?: { message?: { content?: string } }[] };
   const rawReply = (json.choices?.[0]?.message?.content ?? "").trim();
   const constrainedReply = rawReply === "[SILENCE]" ? rawReply : constrainReply(rawReply, s.bot_name);
-  const reply = constrainedReply === "[SILENCE]" ? constrainedReply : fixReflexiveNo(constrainedReply, text);
+  const reply = constrainedReply === "[SILENCE]" ? constrainedReply : fixReflexiveNo(constrainedReply, text, s.bot_name);
 
   await supabaseAdmin.from("chat_messages").insert([
     { channel_id: channelId, role: "user", author, content: text },
