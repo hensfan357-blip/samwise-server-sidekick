@@ -11,9 +11,11 @@ from piper_tts import PiperVoice, SynthesisConfig
 app = FastAPI(title="ANTI-SBAC BOT Piper TTS")
 
 API_KEY = os.environ.get("PIPER_API_KEY", "")
-VOICE_NAME = os.environ.get("PIPER_VOICE", "en_US-lessac-medium")
+VOICE_NAME = os.environ.get("PIPER_VOICE", "en_US-ryan-medium")
 VOICE_PATH = os.environ.get("PIPER_MODEL_PATH", f"/models/{VOICE_NAME}.onnx")
-SPEECH_SPEED = min(1.4, max(0.7, float(os.environ.get("PIPER_LENGTH_SCALE", "0.95"))))
+
+# Slightly slower = deeper / more deliberate feel
+SPEECH_SPEED = min(1.3, max(0.75, float(os.environ.get("PIPER_LENGTH_SCALE", "1.08"))))
 
 if not API_KEY:
     raise RuntimeError("PIPER_API_KEY must be set")
@@ -28,7 +30,7 @@ class SynthesisRequest(BaseModel):
 
 @app.get("/health")
 def health():
-    return {"status": "ready", "voice": VOICE_NAME}
+    return {"status": "ready", "voice": VOICE_NAME, "length_scale": SPEECH_SPEED}
 
 
 @app.post("/synthesize")
