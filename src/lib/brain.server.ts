@@ -72,17 +72,13 @@ function isTooSimilar(a: string, b: string): boolean {
   return false;
 }
 
-/** Only true when the message is actually FROM SBAC or clearly about them */
 function detectRival(author: string, text: string, forcedRival: boolean): boolean {
   if (forcedRival) return true;
 
   const a = (author || "").toLowerCase();
   const t = (text || "").toLowerCase();
 
-  // Author is SBAC
   if (a.includes("sbac") || a.includes(SBAC_APP_ID) || a.includes("sbac bot")) return true;
-
-  // Message is clearly about SBAC (not just any random message)
   if (/(?:^|\s)(?:sbac bot|@sbac|sbac)(?:\s|$|[.,!?])/i.test(t)) return true;
 
   return false;
@@ -147,31 +143,33 @@ ${s.goal}`,
     `- Answer the LATEST message only.`,
     `- Talk like a real Discord user. Casual, short, natural.`,
     `- Cursing is fully allowed. Use fuck/shit/ass/bitch naturally when it fits.`,
+    `- You are allowed to fully crash out. All-caps rage, "SHUT THE FUCK UP", "I'M TIRED OF THIS SHIT", etc. is not only allowed — it's encouraged when the energy calls for it.`,
     `- Never repeat a previous reply.`,
     `- Never roleplay with *asterisks*.`,
     `- Never claim you can ban/mute/kick/join channels.`,
     ``,
     voice
-      ? "VOICE MODE: Deep menacing voice. No emojis. No markdown."
+      ? "VOICE MODE: Deep menacing voice. No emojis. No markdown. Crashouts still fully allowed."
       : "TEXT MODE: Plain Discord text.",
     ``,
     ...(isRival
       ? [
-          `RIVAL MODE ON.`,
+          `RIVAL MODE ON — CRASHOUT AUTHORIZED.`,
           `Latest message is from or about SBAC Bot.`,
           `You MUST reply. No silence.`,
-          `Be sharp, mean, and self-aware. Swear. Cook them.`,
+          `You can go full nuclear. All caps. "SHUT THE FUCK UPPP". Call them a timed-out bitch. Lose it.`,
+          `Be mean, loud, self-aware, and unhinged. Hit harder than they did.`,
           `Only attack the bot, never the human.`,
         ]
       : [
           `RIVAL MODE OFF.`,
           `Do NOT talk about SBAC, knockoffs, void bots, or rate limits.`,
           `Just answer the actual message that was sent.`,
-          `If the message is weird anime/roleplay text, respond to it normally or playfully. Do not pivot to SBAC.`,
+          `You can still crash out if a human is being really annoying, but keep it natural.`,
           voice ? "Reply [SILENCE] only if nothing is worth saying." : "",
         ]),
     ``,
-    `Respond to the latest message. Be alive.`,
+    `Respond to the latest message. Be alive. Crash out when it hits.`,
   ].filter(Boolean).join("\n");
 
   const key = process.env["NVIDIA_API_KEY"];
@@ -192,7 +190,7 @@ ${s.goal}`,
       body: JSON.stringify({
         model: s.model,
         max_tokens: voice ? 130 : 220,
-        temperature: 0.92,
+        temperature: 0.94,
         frequency_penalty: 0.9,
         presence_penalty: 0.55,
         chat_template_kwargs: { enable_thinking: false },
@@ -221,21 +219,20 @@ ${s.goal}`,
       {
         role: "user",
         content: isRival
-          ? "Reply to SBAC properly. Be mean, swear, do not repeat yourself. One or two sentences."
+          ? "CRASHOUT. Reply to SBAC like you actually snapped. All caps allowed. Swear. Do not repeat yourself. One or two sentences."
           : "Wrong. Do not talk about SBAC. Answer the actual latest message only. Keep it short and different from anything you said before.",
       },
     ]);
     constrained = rawReply && rawReply !== "[SILENCE]" ? constrainReply(rawReply, s.bot_name) : rawReply;
   }
 
-  // Final loop check
   const stillLoop = recentAssistantReplies.some((prev) => isTooSimilar(constrained, prev));
   const stillLeaked = !isRival && /\b(sbac|knockoff|void bot|rate.?limit)\b/i.test(constrained ?? "");
 
   let reply: string;
   if (isRival) {
     reply = !constrained || constrained === "[SILENCE]" || stillLoop
-      ? "Keep talking shit. I'm still here."
+      ? "SHUT THE FUCK UP. I'm still right here."
       : constrained;
   } else {
     reply =
