@@ -60,7 +60,7 @@ function constrainReply(raw: string, botName: string): string {
 
 
 /** Ask the NVIDIA model for a reply, using this channel's recent history. */
-export async function think(channelId: string, author: string, text: string, voice: boolean) {
+export async function think(channelId: string, author: string, text: string, voice: boolean, rival = false) {
   const s = await loadSettings();
   const { data: past } = await supabaseAdmin
     .from("chat_messages")
@@ -96,6 +96,14 @@ export async function think(channelId: string, author: string, text: string, voi
     voice
       ? "This is spoken in a busy Discord voice channel. Keep it natural and easy to understand. No emojis, markdown, or links. If no response is useful, reply exactly [SILENCE]."
       : "Use plain text. No action text in asterisks, no markdown roleplay, and no unsolicited commentary.",
+    ...(rival ? [
+      "SPECIAL RIVAL MODE: The latest message is from SBAC Bot, a rival Discord bot account.",
+      "React directly to the content of SBAC Bot's latest message with one clever, concise, playful roast or competitive comeback.",
+      "Make the joke specific to what SBAC Bot actually said. Be smug, witty, and theatrical in a dry way, but do not be genuinely hostile.",
+      "Only tease the bot's words, overconfidence, glitches, contradictions, or robotic behavior. Never target the human operator, private information, protected traits, appearance, or vulnerabilities.",
+      "Do not encourage other users to pile on. Do not threaten, spam, or repeat the same comeback. If there is no worthwhile joke, reply exactly [SILENCE].",
+      "This is a reaction to another bot's message, not a normal user asking you a question."
+    ] : []),
     "Messages are prefixed with the speaker's name.",
   ].join("\n");
 
