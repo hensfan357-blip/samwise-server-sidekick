@@ -1,6 +1,6 @@
 # Piper TTS service
 
-Private text-to-speech service for the Discord worker. It uses the maintained Piper Python package and the English US Lessac medium voice by default.
+Private text-to-speech service for the Discord worker. Uses **en_US-ryan-medium** (deeper American male voice) by default.
 
 ## Railway deployment
 
@@ -17,8 +17,8 @@ Keep the Piper service private. The example internal hostname assumes the Railwa
 
 ## Settings
 
-- `PIPER_VOICE`: voice model name. Default: `en_US-lessac-medium`.
-- `PIPER_LENGTH_SCALE`: speaking speed multiplier. Lower is faster; default is `0.95`.
+- `PIPER_VOICE`: voice model name. Default: `en_US-ryan-medium`.
+- `PIPER_LENGTH_SCALE`: speaking speed multiplier. Higher = slower/deeper. Default is `1.08`.
 
 The default model is downloaded during image build. If changing the voice, update the Dockerfile download command and model path together, then rebuild.
 
