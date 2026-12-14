@@ -34,9 +34,12 @@ export async function saveSettings(s: BotSettings) {
 
 /** Enforce the short-reply format even when the model ignores its instructions. */
 function constrainReply(raw: string, botName: string): string {
-  const escapedBotName = botName.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\\function constrainReply(raw: string): string {");
-  const botPrefix = new RegExp(`^\\\\s*${escapedBotName}\\\\s*:\\s*`, "i");
-  const cleaned = raw
+  const trimmedRaw = raw.trimStart();
+  const botPrefix = `${botName}:`;
+  const withoutPrefix = trimmedRaw.toLowerCase().startsWith(botPrefix.toLowerCase())
+    ? trimmedRaw.slice(botPrefix.length).trimStart()
+    : trimmedRaw;
+  const cleaned = withoutPrefix
     .replace(/<think>[\s\S]*?<\/think>/g, "")
     .replace(/\*[^*\n]{1,200}\*/g, "")
     .replace(/\[[^\]\n]{1,120}\]/g, "")
