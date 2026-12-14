@@ -69,7 +69,7 @@ export async function think(channelId: string, author: string, text: string, voi
     .order("created_at", { ascending: false })
     .limit(HISTORY);
   const history = (past ?? []).reverse().map((m) => ({
-    role: m.role === "assistant" ? "assistant" : "user",
+    role: (m.role === "assistant" ? "assistant" : "user") as "assistant" | "user",
     content: m.role === "assistant" ? m.content : `${m.author ?? "someone"}: ${m.content}`,
   }));
   const system = [
@@ -150,7 +150,7 @@ export async function think(channelId: string, author: string, text: string, voi
   const constrainedReply = rawReply === "[SILENCE]" ? rawReply : constrainReply(rawReply, s.bot_name);
   const reply = constrainedReply === "[SILENCE]"
     ? constrainedReply
-    : /^no[.!?]*$/i.test(constrainedReply)
+    : !rawReply || /^no[.!?]*$/i.test(constrainedReply)
       ? "I didn't answer that properly. Could you ask me again?"
       : constrainedReply;
 
