@@ -58,6 +58,20 @@ function constrainReply(raw: string, botName: string): string {
   return `${words.slice(0, MAX_REPLY_WORDS).join(" ").replace(/[,:;.!?]+$/, "")}.`;
 }
 
+/** Replace the model's unhelpful one-word refusal for harmless greetings and feedback. */
+function fixReflexiveNo(reply: string, input: string): string {
+  if (!/^no[.!?]*$/i.test(reply.trim())) return reply;
+
+  const message = input.trim().toLowerCase();
+  if (/^(hi|hey|hello|hiya|yo|sup|what'?s up)[!.?\\s]*$/.test(message)) {
+    return "Hey! What's up?";
+  }
+  if (/\\b(why|how come)\\b.{0,60}\\b(no|saying no|keep saying no)\\b|\\bwhy are we still saying no\\b/.test(message)) {
+    return "I got stuck repeating myself. I'll answer the actual question now.";
+  }
+  return reply;
+}
+
 /** Ask the NVIDIA model for a reply, using this channel's recent history. */
 export async function think(channelId: string, author: string, text: string, voice: boolean) {
   const s = await loadSettings();
@@ -118,7 +132,8 @@ export async function think(channelId: string, author: string, text: string, voi
   }
   const json = (await res.json()) as { choices?: { message?: { content?: string } }[] };
   const rawReply = (json.choices?.[0]?.message?.content ?? "").trim();
-  const reply = rawReply === "[SILENCE]" ? rawReply : constrainReply(rawReply, s.bot_name);
+  const constrainedReply = rawReply === "[SILENCE]" ? rawReply : constrainReply(rawReply, s.bot_name);
+  const reply = constrainedReply === "[SILENCE]" ? constrainedReply : fixReflexiveNo(constrainedReply, text);
 
   await supabaseAdmin.from("chat_messages").insert([
     { channel_id: channelId, role: "user", author, content: text },
