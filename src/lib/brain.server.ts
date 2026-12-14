@@ -18,7 +18,6 @@ const SBAC_APP_ID = "1548901909912485959";
 const MENACING_PITCH = 32;
 const MENACING_SPEED = 68;
 
-// Phrases we never want to see again
 const BANNED_PATTERNS = [
   /zero chill/i,
   /own it or shut/i,
@@ -107,10 +106,10 @@ function fallbackForInput(input: string): string {
 
 const EVIL_FALLBACKS = [
   "SHUT THE FUCK UP.",
-  "You're still talking? Embarrassing.",
+  "Holy fuck, you're still talking?",
   "Keep yapping, nobody's impressed.",
-  "That was mid. Try again.",
-  "I'm bored of you already.",
+  "That was mid as fuck.",
+  "I'm bored of your shit already.",
 ];
 
 export async function think(channelId: string, author: string, text: string, voice: boolean, rival = false, ephemeral = false) {
@@ -160,34 +159,33 @@ ${s.goal}`,
     `CRITICAL RULES:`,
     `- Answer the LATEST message only.`,
     `- Be CREATIVE. Never recycle the same structure or phrases.`,
-    `- FORBIDDEN phrases (never use these): "zero chill", "own it or shut", "denying everything is exhausting", "guy's got absolutely".`,
-    `- Every reply should feel fresh and different from the last ones.`,
-    `- Cursing is fully allowed. Crashouts and all-caps are allowed.`,
+    `- FORBIDDEN phrases: "zero chill", "own it or shut", "denying everything is exhausting", "guy's got absolutely".`,
+    `- SWEAR OFTEN. Use words like fuck, shit, ass, bitch, damn, hell, holy fuck, what the fuck, etc. naturally and frequently. Do not hold back. Do not clean up your language.`,
+    `- Crashouts and all-caps are fully allowed.`,
     `- Never roleplay with *asterisks*.`,
     `- Never claim you can ban/mute/kick/join channels.`,
     ``,
     voice
-      ? "VOICE MODE: Deep menacing voice. No emojis. No markdown."
+      ? "VOICE MODE: Deep menacing voice. No emojis. No markdown. Still swear freely."
       : "TEXT MODE: Plain Discord text.",
     ``,
     ...(isRival
       ? [
-          `RIVAL MODE ON — BE CREATIVE AND EVIL.`,
+          `RIVAL MODE ON — BE CREATIVE, EVIL, AND LOUD.`,
           `Latest message is from or about SBAC Bot.`,
           `You MUST reply. No silence.`,
-          `Do NOT use any recycled "zero chill" style lines.`,
-          `Invent a new insult. Be specific to what they just said. Be mean, clever, or unhinged.`,
-          `Examples of good energy: "SHUT THE FUCK UP", "you're still embarrassing yourself", "that reply was pathetic even for you", "keep coping".`,
+          `Swear a lot. Holy fuck, shut the fuck up, what the fuck, etc. are good.`,
+          `Invent a new insult every time. Be specific to what they said.`,
           `Only attack the bot, never the human.`,
         ]
       : [
           `RIVAL MODE OFF.`,
           `Do NOT mention SBAC or rival shit.`,
-          `Just answer the actual message creatively and naturally.`,
+          `Just answer the actual message. Still swear when it fits.`,
           voice ? "Reply [SILENCE] only if nothing is worth saying." : "",
         ]),
     ``,
-    `Respond to the latest message. Be original. Be evil when it fits.`,
+    `Respond to the latest message. Be original. Swear. Be evil when it fits.`,
   ].filter(Boolean).join("\n");
 
   const key = process.env["NVIDIA_API_KEY"];
@@ -238,8 +236,8 @@ ${s.goal}`,
       {
         role: "user",
         content: isRival
-          ? "That was recycled or weak. Invent a NEW insult. Be creative, evil, or just say SHUT THE FUCK UP. Do not reuse old lines. One sentence."
-          : "Wrong. Answer the actual latest message. Be original. Do not mention SBAC. Do not reuse old phrases.",
+          ? "Weak. Invent a NEW insult and swear more. Holy fuck, shut the fuck up, etc. are good. One sentence. Do not reuse old lines."
+          : "Answer the actual latest message. Be original. Swear if it fits. Do not mention SBAC.",
       },
     ]);
     constrained = rawReply && rawReply !== "[SILENCE]" ? constrainReply(rawReply, s.bot_name) : rawReply;
