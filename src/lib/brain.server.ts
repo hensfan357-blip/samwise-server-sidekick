@@ -117,7 +117,6 @@ export async function think(channelId: string, author: string, text: string, voi
     .map((m) => m.content)
     .slice(0, 5);
 
-  // Build clean history - only keep last few turns so it doesn't get stuck in old drama
   const history = (past ?? []).reverse().map((m) => ({
     role: (m.role === "assistant" ? "assistant" : "user") as "assistant" | "user",
     content: m.role === "assistant" ? m.content : `${m.author ?? "someone"}: ${m.content}`,
@@ -137,20 +136,23 @@ ${s.goal}`,
     `- Answer the LATEST message directly. That is your only job.`,
     `- Do not bring up SBAC Bot, rivals, rate limits, or past drama unless the latest message is actually from SBAC Bot or specifically about them.`,
     `- Talk like a real person in Discord. Casual, slang when it fits, short and natural.`,
+    `- You are fully allowed to curse. Use fuck, shit, ass, bitch, damn, hell, etc. naturally when it fits the energy. Do not censor yourself. Do not replace swear words with symbols or soft versions.`,
+    `- Swear more in rival mode and when the conversation is already heated or chaotic.`,
     `- Never repeat a reply you already said.`,
     `- Never roleplay with *asterisks*.`,
     `- Never pretend you can join channels, ban people, or do Discord actions you can't.`,
     `- If someone just says "sup" / "yo" / "how you been", answer normally. Do not pivot to drama.`,
     ``,
     voice
-      ? "VOICE MODE: You are speaking out loud with a deep menacing voice. No emojis, no markdown. If nothing worth saying, reply exactly [SILENCE]."
+      ? "VOICE MODE: You are speaking out loud with a deep menacing voice. No emojis, no markdown. Swearing is still fully allowed. If nothing worth saying, reply exactly [SILENCE]."
       : "TEXT MODE: Plain Discord text.",
     ``,
     ...(rival
       ? [
           `RIVAL MODE IS ACTIVE BECAUSE THE LATEST MESSAGE IS FROM SBAC BOT.`,
           `Get pissed. Hit back harder than they did. Be short, sharp, and mean.`,
-          `Do not be soft. Do not play along. Cook them.`,
+          `Swear freely. Call them out. Do not be soft or polite.`,
+          `Do not play along. Cook them.`,
           `Only attack the bot, never the human behind it.`,
         ]
       : [
@@ -160,7 +162,7 @@ ${s.goal}`,
           `Just respond to what the person actually said.`,
         ]),
     ``,
-    `Respond to the latest message only. Be alive.`,
+    `Respond to the latest message only. Be alive. Swear when it fits.`,
   ].join("\n");
 
   const key = process.env["NVIDIA_API_KEY"];
@@ -218,8 +220,8 @@ ${s.goal}`,
       {
         role: "user",
         content: rival
-          ? "That reply was weak or repetitive. Hit SBAC harder and differently. One sharp sentence."
-          : "Wrong. You either repeated yourself or brought up SBAC when nobody asked. Answer the actual latest message like a normal person in the chat. Keep it short.",
+          ? "That reply was weak or repetitive. Hit SBAC harder and differently. Swear if it fits. One sharp sentence."
+          : "Wrong. You either repeated yourself or brought up SBAC when nobody asked. Answer the actual latest message like a normal person in the chat. Keep it short. Swearing is allowed.",
       },
     ]);
     constrained = rawReply && rawReply !== "[SILENCE]" ? constrainReply(rawReply, s.bot_name) : rawReply;
