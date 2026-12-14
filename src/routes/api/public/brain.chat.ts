@@ -7,6 +7,7 @@ const Body = z.object({
   author: z.string().min(1).max(100),
   text: z.string().min(1).max(4000),
   speak: z.boolean().optional(),
+  voice: z.boolean().optional(),
 });
 
 // Called by the always-on bot worker for text messages.
@@ -18,7 +19,7 @@ export const Route = createFileRoute("/api/public/brain/chat")({
         const parsed = Body.safeParse(await request.json().catch(() => null));
         if (!parsed.success) return new Response("Bad request", { status: 400 });
         const b = parsed.data;
-        const { reply, settings } = await think(b.channelId, b.author, b.text, !!b.speak);
+        const { reply, settings } = await think(b.channelId, b.author, b.text, !!(b.voice || b.speak));
         return Response.json({ reply, audio: b.speak ? toBase64(speak(reply, settings)) : null });
       },
     },

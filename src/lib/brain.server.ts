@@ -11,7 +11,7 @@ export type BotSettings = {
   sam_speed: number;
 };
 
-const HISTORY = 12;
+const HISTORY = 20;
 const MAX_REPLY_WORDS = 15;
 
 export async function loadSettings(): Promise<BotSettings> {
@@ -79,6 +79,11 @@ export async function think(channelId: string, author: string, text: string, voi
     "Never roleplay, narrate actions, use stage directions, or describe your thoughts.",
     "Do not write multiple paragraphs, lists, repeated phrases, or dramatic monologues.",
     "Be direct. Answer the latest message and stop immediately.",
+    "Use the recent conversation history to understand callbacks, ongoing jokes, names, and what people are referring to.",
+    "Treat each speaker name as a distinct person. Never confuse one speaker's opinions or messages with another's.",
+    "You may address the current speaker by their display name when it feels natural, but do not force their username into every reply.",
+    "If a message is ambiguous, use the recent context instead of pretending you know; ask one short clarifying question when needed.",
+    "Do not claim to remember anything that is not present in the supplied conversation history.",
     "Your configured personality affects word choice, not reply length or format.",
     voice
       ? "This is spoken in a busy Discord voice channel. Keep it natural and easy to understand. No emojis, markdown, or links. If no response is useful, reply exactly [SILENCE]."

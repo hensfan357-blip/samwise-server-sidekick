@@ -1,5 +1,5 @@
 // Always-on Discord worker: stays in servers and voice channels, sends what people
-// say to the private Faster-Whisper service, then asks the brain to reply (SAM voice).
+// say to the private Faster-Whisper service, then asks the brain to reply (Piper voice).
 import { Client, GatewayIntentBits, Partials, Events } from "discord.js";
 import {
   joinVoiceChannel, getVoiceConnection, EndBehaviorType, createAudioPlayer,
@@ -12,16 +12,14 @@ import { Readable } from "node:stream";
 
 const {
   DISCORD_BOT_TOKEN, BRAIN_URL, BRAIN_SHARED_SECRET,
-  STT_URL, STT_API_KEY,
+  STT_URL, STT_API_KEY, PIPER_URL, PIPER_API_KEY,
 } = process.env;
 const LISTEN_CHANNELS = (process.env.LISTEN_CHANNEL_IDS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
 
-// SAM clarity controls. Lower pitch slightly and slow speech without making it muddy.
-// Railway overrides: SAM_PITCH_SEMITONES (default -1) and SAM_SPEECH_SPEED (default 0.92).
-const SAM_PITCH_SEMITONES = Math.max(-4, Math.min(4, Number.parseFloat(process.env.SAM_PITCH_SEMITONES ?? "-1") || 0));
-const SAM_SPEECH_SPEED = Math.max(0.75, Math.min(1.15, Number.parseFloat(process.env.SAM_SPEECH_SPEED ?? "0.92") || 0.92));
-const SAM_PITCH_FACTOR = 2 ** (SAM_PITCH_SEMITONES / 12);
-const SAM_AUDIO_FILTER = `asetrate=22050*${SAM_PITCH_FACTOR},aresample=48000,atempo=${1 / SAM_PITCH_FACTOR},atempo=${SAM_SPEECH_SPEED}`;
+// Piper is hosted as a separate private Railway service.
+if (!PIPER_URL || !PIPER_API_KEY) {
+  console.warn("PIPER_URL/PIPER_API_KEY missing. Voice chat will connect, but Piper speech is disabled.");
+}
 if (!DISCORD_BOT_TOKEN || !BRAIN_URL || !BRAIN_SHARED_SECRET) {
   console.error("Set DISCORD_BOT_TOKEN, BRAIN_URL and BRAIN_SHARED_SECRET");
   process.exit(1);
@@ -45,6 +43,17 @@ async function brainChat(body) {
   });
   if (!r.ok) throw new Error(`brain ${r.status}`);
   return r.json();
+}
+
+async function synthesizeSpeech(text) {
+  if (!PIPER_URL || !PIPER_API_KEY) throw new Error("Piper is not configured. Set PIPER_URL and PIPER_API_KEY.");
+  const r = await fetch(PIPER_URL, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${PIPER_API_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ text: String(text).slice(0, 500) }),
+  });
+  if (!r.ok) throw new Error(`Piper TTS ${r.status}: ${(await r.text().catch(() => "")).slice(0, 200)}`);
+  return Buffer.from(await r.arrayBuffer());
 }
 
 async function transcribeAudio(wav) {
@@ -71,13 +80,13 @@ client.on(Events.MessageCreate, async (msg) => {
   // Strip optional list numbering so "1. @Bot join" is still understood as a command.
   const text = msg.content
     .replace(new RegExp(`<@!?${client.user.id}>`, "g"), "")
-    .replace(/^\\s*\\d+[.)]\\s*/, "")
+    .replace(/^\s*\d+[.)]\s*/, "")
     .trim();
   if (!text) return;
 
   // Voice commands are handled before AI chat, even when the bot is mentioned first.
-  if (msg.guild && /^(?:join(?:\\s+(?:vc|call|voice))?|come here)$/i.test(text)) return joinUser(msg);
-  if (msg.guild && /^(?:leave(?:\\s+(?:vc|call|voice))?|go away)$/i.test(text)) {
+  if (msg.guild && /^(?:join(?:\s+(?:vc|call|voice))?|come here)$/i.test(text)) return joinUser(msg);
+  if (msg.guild && /^(?:leave(?:\s+(?:vc|call|voice))?|go away)$/i.test(text)) {
     getVoiceConnection(msg.guild.id)?.destroy();
     players.delete(msg.guild.id);
     return msg.reply("Goodbye.");
@@ -86,12 +95,15 @@ client.on(Events.MessageCreate, async (msg) => {
   const mentioned = msg.mentions.users.has(client.user.id);
   const isDm = !msg.guild;
   const listening = LISTEN_CHANNELS.includes(msg.channelId);
-  if (!mentioned && !isDm && !listening) return;
+  const referenced = msg.reference ? await msg.fetchReference().catch(() => null) : null;
+  const isReplyToBot = referenced?.author?.id === client.user.id;
+  if (!mentioned && !isReplyToBot && !isDm && !listening) return;
 
   try {
     await msg.channel.sendTyping();
-    const name = msg.member?.displayName ?? msg.author.username;
-    const { reply } = await brainChat({ channelId: msg.channelId, author: name, text });
+    const displayName = msg.member?.displayName ?? msg.author.globalName ?? msg.author.username;
+    const author = `${displayName} (@${msg.author.username})`;
+    const { reply } = await brainChat({ channelId: msg.channelId, author, text });
     await msg.reply({ content: reply.slice(0, 2000), allowedMentions: { parse: [] } });
   } catch (e) {
     console.error(e);
@@ -142,7 +154,7 @@ async function joinUser(msg) {
 
     conn.receiver.speaking.on("start", (userId) => {
       if (userId === client.user.id || state.busy.has(userId)) return;
-      // Ignore overlapping speech while SAM is talking or another reply is queued.
+      // Ignore overlapping speech while Piper is talking or another reply is queued.
       if (player.state.status !== AudioPlayerStatus.Idle || state.queue.length > 0) return;
       state.busy.add(userId);
       listen(conn, vc, userId, state).finally(() => state.busy.delete(userId));
@@ -150,21 +162,16 @@ async function joinUser(msg) {
 
     console.log(`[voice] Connected to ${vc.name} in ${vc.guild.name}`);
 
-    // Play a short SAM greeting after Ready. This confirms outbound voice audio works;
-    // it is not required by Discord to unlock incoming voice packets.
+    // Generate the greeting with Piper after Discord confirms Ready.
     try {
-      const { reply, audio } = await brainChat({
+      const { reply } = await brainChat({
         channelId: vc.id,
         author: client.user.username,
         text: 'For a voice connection test, say exactly: "I am in the channel. Talk to me." Do not add anything else.',
-        speak: true,
+        voice: true,
       });
-      if (audio) {
-        console.log(`[voice] Playing join greeting: ${reply}`);
-        enqueue(state, Buffer.from(audio, "base64"));
-      } else {
-        console.warn("[voice] Join greeting returned no audio.");
-      }
+      console.log(`[voice] Playing Piper join greeting: ${reply}`);
+      enqueue(state, await synthesizeSpeech(reply));
     } catch (greetingError) {
       console.error("[voice] Join greeting failed:", greetingError);
     }
@@ -198,7 +205,9 @@ async function listen(conn, vc, userId, state) {
   if (!STT_URL || !STT_API_KEY) return;
   const wav = pcmToWav(pcm, 48000, 2);
   const member = vc.guild.members.cache.get(userId);
-  const author = member?.displayName ?? "someone";
+  const discordUser = await client.users.fetch(userId).catch(() => null);
+  const displayName = member?.displayName ?? discordUser?.globalName ?? discordUser?.username ?? "someone";
+  const author = discordUser?.username ? `${displayName} (@${discordUser.username})` : displayName;
 
   try {
     // Avoid turning every overlapping conversation into a bot monologue.
@@ -214,15 +223,15 @@ async function listen(conn, vc, userId, state) {
     state.lastReplyAt = readyAt;
     state.userReplyAt.set(userId, readyAt);
 
-    const { reply, audio } = await brainChat({
+    const { reply } = await brainChat({
       channelId: vc.id,
       author,
       text: transcript,
-      speak: true,
+      voice: true,
     });
     console.log(`[voice] ${author}: ${transcript} -> ${reply}`);
     if (reply.trim() === "[SILENCE]") return;
-    if (audio && state.queue.length === 0) enqueue(state, Buffer.from(audio, "base64"));
+    if (state.queue.length === 0) enqueue(state, await synthesizeSpeech(reply));
   } catch (e) {
     console.error(e);
   }
@@ -236,8 +245,8 @@ function enqueue(state, wav) {
 function playNext(state) {
   const wav = state.queue.shift();
   if (!wav) return;
-  // SAM renders 22.05kHz 8-bit mono; ffmpeg converts it to what Discord wants.
-  const ff = spawn(ffmpegPath, ["-i", "pipe:0", "-af", SAM_AUDIO_FILTER, "-f", "s16le", "-ar", "48000", "-ac", "2", "pipe:1"], { stdio: ["pipe", "pipe", "ignore"] });
+  // Piper returns WAV; ffmpeg reads its actual sample rate and converts it for Discord.
+  const ff = spawn(ffmpegPath, ["-i", "pipe:0", "-f", "s16le", "-ar", "48000", "-ac", "2", "pipe:1"], { stdio: ["pipe", "pipe", "ignore"] });
   Readable.from(wav).pipe(ff.stdin);
   state.player.play(createAudioResource(ff.stdout, { inputType: StreamType.Raw }));
 }

@@ -1,34 +1,36 @@
-# SAM Discord bot worker
+# Discord bot worker
 
-The always-on half of the bot. It keeps the Discord connection open, listens in text and
-voice channels, and sends everything to the Lovable app ("the brain") for the reply.
+The always-on worker keeps the Discord connection open, handles text messages, listens in voice channels, and sends conversation requests to the brain service.
 
 ## What it does
-- **Text:** replies when @mentioned, in DMs, or in every message of channels listed in `LISTEN_CHANNEL_IDS`.
-- **Voice:** `@Bot join` joins your voice channel; it listens, transcribes, answers in the SAM voice. `@Bot leave` leaves.
-- **/chat** is answered by the Lovable app directly (see "Slash commands").
+- **Text:** replies when @mentioned, when someone replies directly to the bot, in DMs, or in channels listed in `LISTEN_CHANNEL_IDS`.
+- **Voice:** `@Bot join` joins your voice channel, listens through Faster-Whisper, and speaks replies using Piper. `@Bot leave` leaves.
+- **Identity:** passes each speaker's server display name and Discord username to the brain so it can distinguish people in conversation.
+- **/chat** is answered by the brain service directly.
 
 ## Environment variables
 | Name | Value |
 | --- | --- |
 | `DISCORD_BOT_TOKEN` | Bot token from the Discord Developer Portal → Bot |
-| `BRAIN_URL` | Your published Lovable app URL, e.g. `https://project--<id>.lovable.app` (no trailing slash) |
-| `BRAIN_SHARED_SECRET` | The same value saved as `BRAIN_SHARED_SECRET` in the Lovable app |
+| `BRAIN_URL` | Published brain app URL, no trailing slash |
+| `BRAIN_SHARED_SECRET` | Same value configured in the brain app |
 | `LISTEN_CHANNEL_IDS` | Optional, comma-separated channel IDs where it answers every message |
+| `STT_URL` | Private Faster-Whisper URL ending in `/transcribe` |
+| `STT_API_KEY` | Same secret configured on Faster-Whisper |
+| `PIPER_URL` | Private Piper URL ending in `/synthesize` |
+| `PIPER_API_KEY` | Same secret configured on Piper |
+
+Example private Railway URLs:
+- `STT_URL=http://faster-whisper.railway.internal:8000/transcribe`
+- `PIPER_URL=http://piper-tts.railway.internal:8000/synthesize`
 
 ## Discord Developer Portal setup
-1. Bot → enable **Message Content Intent** and **Server Members Intent**.
-2. General Information → **Interactions Endpoint URL** = `<BRAIN_URL>/api/public/discord/interactions`.
-3. Copy the **Public Key** into the Lovable app's `DISCORD_PUBLIC_KEY` secret.
-4. Register `/chat` once: press **Register /chat command** on the dashboard (or `DISCORD_BOT_TOKEN=... npm run register`).
+1. Enable **Message Content Intent** and **Server Members Intent** in Bot settings.
+2. Set the Interactions Endpoint URL to `<BRAIN_URL>/api/public/discord/interactions`.
+3. Copy the Public Key into the brain app's `DISCORD_PUBLIC_KEY` secret.
+4. Register `/chat` once from the dashboard.
 
 ## Deploy
-**Railway / Render:** create a new service from this repo, set root directory to `worker`,
-start command `npm start`, add the env vars. On Render use a *Background Worker* (not a web service).
+Create a Railway service from this repo with root directory `/worker`, start command `npm start`, and Node 22.12 or newer.
 
-**VPS:**
-```bash
-cd worker && npm install
-DISCORD_BOT_TOKEN=... BRAIN_URL=... BRAIN_SHARED_SECRET=... npx pm2 start bot.js --name sam-bot
-```
-Requires Node 20+. `@discordjs/opus` builds natively; if it fails, install build tools (`apt install build-essential python3`).
+The worker, Faster-Whisper, and Piper services should be in the same Railway project and environment so their private hostnames resolve. Keep the STT and Piper services private.
