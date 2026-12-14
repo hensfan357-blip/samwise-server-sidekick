@@ -85,8 +85,8 @@ client.on(Events.MessageCreate, async (msg) => {
   if (!text) return;
 
   // Voice commands are handled before AI chat, even when the bot is mentioned first.
-  if (msg.guild && /^(?:join(?:\\s+(?:vc|call|voice))?|come here)$/i.test(text)) return joinUser(msg);
-  if (msg.guild && /^(?:leave(?:\\s+(?:vc|call|voice))?|go away)$/i.test(text)) {
+  if (msg.guild && /^(?:join(?:\s+(?:vc|call|voice))?|come here)$/i.test(text)) return joinUser(msg);
+  if (msg.guild && /^(?:leave(?:\s+(?:vc|call|voice))?|go away)$/i.test(text)) {
     getVoiceConnection(msg.guild.id)?.destroy();
     players.delete(msg.guild.id);
     return msg.reply("Goodbye.");
