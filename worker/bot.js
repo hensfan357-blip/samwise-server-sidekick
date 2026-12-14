@@ -168,7 +168,7 @@ async function joinUser(msg) {
         channelId: vc.id,
         author: client.user.username,
         text: 'For a voice connection test, say exactly: "I am in the channel. Talk to me." Do not add anything else.',
-        speak: true,
+        voice: true,
       });
       console.log(`[voice] Playing Piper join greeting: ${reply}`);
       enqueue(state, await synthesizeSpeech(reply));
@@ -227,7 +227,7 @@ async function listen(conn, vc, userId, state) {
       channelId: vc.id,
       author,
       text: transcript,
-      speak: true,
+      voice: true,
     });
     console.log(`[voice] ${author}: ${transcript} -> ${reply}`);
     if (reply.trim() === "[SILENCE]") return;
