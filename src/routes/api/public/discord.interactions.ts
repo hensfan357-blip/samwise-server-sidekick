@@ -29,7 +29,9 @@ export const Route = createFileRoute("/api/public/discord/interactions")({
         if (i.type === 2 && i.data?.name === "chat") {
           const msg = String(i.data.options?.find((o) => o.name === "message")?.value ?? "").slice(0, 2000);
           const u = i.member?.user ?? i.user;
-          const author = u?.global_name ?? u?.username ?? "someone";
+          const author = u?.global_name && u?.username
+            ? `${u.global_name} (@${u.username})`
+            : u?.username ?? "someone";
           const channelId = i.channel_id ?? "dm";
           runAfterResponse(
             (async () => {
