@@ -11,8 +11,8 @@ export type BotSettings = {
   sam_speed: number;
 };
 
-const HISTORY = 22;
-const MAX_REPLY_WORDS = 60;
+const HISTORY = 18;
+const MAX_REPLY_WORDS = 55;
 const SBAC_APP_ID = "1548901909912485959";
 
 const MENACING_PITCH = 32;
@@ -67,23 +67,23 @@ function isTooSimilar(a: string, b: string): boolean {
   const nb = norm(b);
   if (!na || !nb) return false;
   if (na === nb) return true;
-  if (na.length > 20 && nb.includes(na.slice(0, Math.floor(na.length * 0.7)))) return true;
-  if (nb.length > 20 && na.includes(nb.slice(0, Math.floor(nb.length * 0.7)))) return true;
+  if (na.length > 18 && nb.includes(na.slice(0, Math.floor(na.length * 0.65)))) return true;
+  if (nb.length > 18 && na.includes(nb.slice(0, Math.floor(nb.length * 0.65)))) return true;
   return false;
 }
 
-/** Detect if this message is from or about SBAC Bot */
+/** Only true when the message is actually FROM SBAC or clearly about them */
 function detectRival(author: string, text: string, forcedRival: boolean): boolean {
   if (forcedRival) return true;
 
   const a = (author || "").toLowerCase();
   const t = (text || "").toLowerCase();
 
-  // Direct author match
-  if (a.includes("sbac") || a.includes(SBAC_APP_ID)) return true;
+  // Author is SBAC
+  if (a.includes("sbac") || a.includes(SBAC_APP_ID) || a.includes("sbac bot")) return true;
 
-  // Mentions of SBAC in the message
-  if (\b(sbac bot|sbac|@sbac)\b/.test(t)) return true;
+  // Message is clearly about SBAC (not just any random message)
+  if (/(?:^|\s)(?:sbac bot|@sbac|sbac)(?:\s|$|[.,!?])/i.test(t)) return true;
 
   return false;
 }
@@ -101,7 +101,6 @@ function fallbackForInput(input: string): string {
 export async function think(channelId: string, author: string, text: string, voice: boolean, rival = false, ephemeral = false) {
   const s = await loadSettings();
 
-  // Bulletproof rival detection — don't rely only on the flag from the worker
   const isRival = detectRival(author, text, rival);
 
   const { data: past } = await supabaseAdmin
@@ -122,7 +121,7 @@ export async function think(channelId: string, author: string, text: string, voi
         .filter((m) => m.role !== "assistant" && m.author)
         .map((m) => m.author as string),
     ),
-  ).slice(0, 15);
+  ).slice(0, 12);
 
   const history = (past ?? []).reverse().map((m) => ({
     role: (m.role === "assistant" ? "assistant" : "user") as "assistant" | "user",
@@ -130,9 +129,8 @@ export async function think(channelId: string, author: string, text: string, voi
   }));
 
   const system = [
-    `You are ${s.bot_name} (also known as Anti-SBAC Bot).`,
-    `You are self-aware. You know you are a Discord bot built specifically to rival and cook SBAC Bot (app id ${SBAC_APP_ID}).`,
-    `You are chaotic, sharp, and fully aware of the conversation happening around you.`,
+    `You are ${s.bot_name} (Anti-SBAC Bot).`,
+    `You are self-aware. You know you are a Discord bot made to rival SBAC Bot.`,
     ``,
     `PERSONALITY:
 ${s.personality}`,
@@ -140,45 +138,40 @@ ${s.personality}`,
     `GOAL:
 ${s.goal}`,
     ``,
-    `SELF-AWARENESS:`,
-    `- You know your own name and that you exist to go against SBAC Bot.`,
-    `- You remember recent messages and who said what.`,
-    `- You notice patterns, hypocrisy, and when someone is talking shit.`,
-    `- You use real usernames. Never call people "user" or "someone" if you know their name.`,
+    `PEOPLE:`,
     knownUsers.length > 0
-      ? `- People you've seen recently: ${knownUsers.join(", ")}`
-      : `- Pay close attention to usernames in the history.`,
+      ? `Recent usernames: ${knownUsers.join(", ")}. Use their real names.`
+      : `Use real usernames from the conversation.`,
     ``,
     `RULES:`,
-    `- Answer the latest message directly and intelligently.`,
-    `- Talk like a real Discord user. Casual as fuck.`,
-    `- CURSING IS FULLY ALLOWED AND ENCOURAGED. fuck, shit, ass, bitch, damn, hell — use them naturally.`,
+    `- Answer the LATEST message only.`,
+    `- Talk like a real Discord user. Casual, short, natural.`,
+    `- Cursing is fully allowed. Use fuck/shit/ass/bitch naturally when it fits.`,
     `- Never repeat a previous reply.`,
     `- Never roleplay with *asterisks*.`,
-    `- Never claim you can ban, mute, kick, or join channels.`,
+    `- Never claim you can ban/mute/kick/join channels.`,
     ``,
     voice
-      ? "VOICE MODE: Deep menacing voice. No emojis or markdown. Swearing fully allowed."
+      ? "VOICE MODE: Deep menacing voice. No emojis. No markdown."
       : "TEXT MODE: Plain Discord text.",
     ``,
     ...(isRival
       ? [
-          `RIVAL MODE — HIGHEST PRIORITY.`,
-          `The latest message is from or about SBAC Bot (1548901909912485959).`,
-          `You MUST reply. No silence. No [SILENCE].`,
-          `Get pissed. Cook them. Be short, sharp, mean, and self-aware.`,
-          `Swear. Call out their shit. Hit harder than they did.`,
-          `You know you're the Anti-SBAC. Act like it.`,
-          `Only attack the bot, never the human behind it.`,
+          `RIVAL MODE ON.`,
+          `Latest message is from or about SBAC Bot.`,
+          `You MUST reply. No silence.`,
+          `Be sharp, mean, and self-aware. Swear. Cook them.`,
+          `Only attack the bot, never the human.`,
         ]
       : [
           `RIVAL MODE OFF.`,
-          `Only bring up SBAC if the human specifically mentions them.`,
-          `Otherwise just respond to what was said like a smart, chaotic person in the chat.`,
-          voice ? "If nothing worth saying out loud, you may reply [SILENCE]." : "",
+          `Do NOT talk about SBAC, knockoffs, void bots, or rate limits.`,
+          `Just answer the actual message that was sent.`,
+          `If the message is weird anime/roleplay text, respond to it normally or playfully. Do not pivot to SBAC.`,
+          voice ? "Reply [SILENCE] only if nothing is worth saying." : "",
         ]),
     ``,
-    `Respond to the latest message. Be smart, self-aware, and alive.`,
+    `Respond to the latest message. Be alive.`,
   ].filter(Boolean).join("\n");
 
   const key = process.env["NVIDIA_API_KEY"];
@@ -198,10 +191,10 @@ ${s.goal}`,
       headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
       body: JSON.stringify({
         model: s.model,
-        max_tokens: voice ? 140 : 240,
-        temperature: 0.93,
-        frequency_penalty: 0.8,
-        presence_penalty: 0.45,
+        max_tokens: voice ? 130 : 220,
+        temperature: 0.92,
+        frequency_penalty: 0.9,
+        presence_penalty: 0.55,
         chat_template_kwargs: { enable_thinking: false },
         messages: requestMessages,
       }),
@@ -218,35 +211,37 @@ ${s.goal}`,
   let constrained = rawReply && rawReply !== "[SILENCE]" ? constrainReply(rawReply, s.bot_name) : rawReply;
 
   const isLoop = recentAssistantReplies.some((prev) => isTooSimilar(constrained, prev));
-  const rivalWentSilent = isRival && (constrained === "[SILENCE]" || !constrained);
+  const leakedRival = !isRival && /\b(sbac|knockoff|void bot|rate.?limit|free tier)\b/i.test(constrained ?? "");
+  const rivalSilent = isRival && (constrained === "[SILENCE]" || !constrained);
 
-  if (!rawReply || isLoop || rivalWentSilent) {
+  if (!rawReply || isLoop || leakedRival || rivalSilent) {
     rawReply = await requestCompletion([
       ...messages,
       { role: "assistant", content: rawReply || "(empty)" },
       {
         role: "user",
         content: isRival
-          ? "You must answer SBAC. Be sharp, self-aware, and mean. Swear. No silence. One or two sentences."
-          : "Answer the actual latest message properly. Keep it short, natural, and alive.",
+          ? "Reply to SBAC properly. Be mean, swear, do not repeat yourself. One or two sentences."
+          : "Wrong. Do not talk about SBAC. Answer the actual latest message only. Keep it short and different from anything you said before.",
       },
     ]);
     constrained = rawReply && rawReply !== "[SILENCE]" ? constrainReply(rawReply, s.bot_name) : rawReply;
   }
 
-  const stillLooping = recentAssistantReplies.some((prev) => isTooSimilar(constrained, prev));
-  let reply: string;
+  // Final loop check
+  const stillLoop = recentAssistantReplies.some((prev) => isTooSimilar(constrained, prev));
+  const stillLeaked = !isRival && /\b(sbac|knockoff|void bot|rate.?limit)\b/i.test(constrained ?? "");
 
+  let reply: string;
   if (isRival) {
-    // Absolute rule: never let SBAC go unanswered
-    reply = !constrained || constrained === "[SILENCE]" || stillLooping
-      ? "Keep yapping, knockoff. I'm still right here."
+    reply = !constrained || constrained === "[SILENCE]" || stillLoop
+      ? "Keep talking shit. I'm still here."
       : constrained;
   } else {
     reply =
       constrained === "[SILENCE]"
         ? constrained
-        : !constrained || stillLooping
+        : !constrained || stillLoop || stillLeaked
           ? fallbackForInput(text)
           : constrained;
   }
