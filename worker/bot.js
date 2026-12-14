@@ -269,8 +269,11 @@ function scheduleAmbientRemark(vc, state, conn) {
       if (state.lastActivityAt !== activityAtRequest || Date.now() - state.lastActivityAt < 35_000) return;
       if (state.player.state.status !== AudioPlayerStatus.Idle || state.queue.length > 0) return;
 
+      const wav = await synthesizeSpeech(reply);
+      if (state.lastActivityAt !== activityAtRequest || Date.now() - state.lastActivityAt < 35_000) return;
+      if (state.player.state.status !== AudioPlayerStatus.Idle || state.queue.length > 0) return;
       console.log(`[voice] Ambient remark: ${reply}`);
-      enqueue(state, await synthesizeSpeech(reply));
+      enqueue(state, wav);
     } catch (error) {
       console.error("[voice] Ambient remark failed:", error);
     }
