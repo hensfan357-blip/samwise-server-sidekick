@@ -148,12 +148,15 @@ async function joinUser(msg) {
       busy: new Set(),
       lastReplyAt: 0,
       userReplyAt: new Map(),
+      lastActivityAt: Date.now(),
     };
     players.set(vc.guild.id, state);
     player.on(AudioPlayerStatus.Idle, () => playNext(state));
 
     conn.receiver.speaking.on("start", (userId) => {
-      if (userId === client.user.id || state.busy.has(userId)) return;
+      if (userId === client.user.id) return;
+      state.lastActivityAt = Date.now();
+      if (state.busy.has(userId)) return;
       // Ignore overlapping speech while Piper is talking or another reply is queued.
       if (player.state.status !== AudioPlayerStatus.Idle || state.queue.length > 0) return;
       state.busy.add(userId);
@@ -176,6 +179,7 @@ async function joinUser(msg) {
       console.error("[voice] Join greeting failed:", greetingError);
     }
 
+    scheduleAmbientRemark(vc, state, conn);
     return msg.reply("Yeah boi im connected");
   } catch (error) {
     const current = getVoiceConnection(vc.guild.id);
@@ -235,6 +239,46 @@ async function listen(conn, vc, userId, state) {
   } catch (e) {
     console.error(e);
   }
+}
+
+function scheduleAmbientRemark(vc, state, conn) {
+  // Wait 60–150 seconds between possible remarks so the bot never becomes a yapper.
+  const delay = 60_000 + Math.floor(Math.random() * 90_000);
+  const timer = setTimeout(async () => {
+    if (getVoiceConnection(vc.guild.id) !== conn || conn.state.status !== VoiceConnectionStatus.Ready) return;
+
+    // Schedule the next check first; this one may decide to stay quiet.
+    scheduleAmbientRemark(vc, state, conn);
+
+    const humansPresent = vc.members.filter((member) => !member.user.bot).size > 0;
+    if (!humansPresent) return;
+    if (state.player.state.status !== AudioPlayerStatus.Idle || state.queue.length > 0 || state.busy.size > 0) return;
+    if (Date.now() - state.lastActivityAt < 35_000) return;
+
+    const activityAtRequest = state.lastActivityAt;
+    try {
+      const { reply } = await brainChat({
+        channelId: vc.id,
+        author: client.user.username,
+        text: "Make one brief unsolicited voice-chat remark. Be sarcastic, smug, randomly funny, and lightly mean in a playful roast way. You may tease the server's chaos, awkward silence, silly decisions, or harmless behavior. Do not target protected traits, appearance, disability, or personal vulnerabilities. No slurs, threats, or genuinely cruel insults. Do not repeat recent remarks. If you have nothing funny or relevant to add, reply exactly [SILENCE].",
+        voice: true,
+      });
+
+      // Never cut across a person who started talking while the brain was thinking.
+      if (!reply || reply.trim() === "[SILENCE]") return;
+      if (state.lastActivityAt !== activityAtRequest || Date.now() - state.lastActivityAt < 35_000) return;
+      if (state.player.state.status !== AudioPlayerStatus.Idle || state.queue.length > 0) return;
+
+      const wav = await synthesizeSpeech(reply);
+      if (state.lastActivityAt !== activityAtRequest || Date.now() - state.lastActivityAt < 35_000) return;
+      if (state.player.state.status !== AudioPlayerStatus.Idle || state.queue.length > 0) return;
+      console.log(`[voice] Ambient remark: ${reply}`);
+      enqueue(state, wav);
+    } catch (error) {
+      console.error("[voice] Ambient remark failed:", error);
+    }
+  }, delay);
+  timer.unref?.();
 }
 
 function enqueue(state, wav) {
