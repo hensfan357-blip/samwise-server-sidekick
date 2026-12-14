@@ -63,10 +63,10 @@ function fixReflexiveNo(reply: string, input: string): string {
   if (!/^no[.!?]*$/i.test(reply.trim())) return reply;
 
   const message = input.trim().toLowerCase();
-  if (/^(hi|hey|hello|hiya|yo|sup|what'?s up)[!.?\\s]*$/.test(message)) {
+  if (/^(hi|hey|hello|hiya|yo|sup|what'?s up)[!.?\s]*$/.test(message)) {
     return "Hey! What's up?";
   }
-  if (/\\b(why|how come)\\b.{0,60}\\b(no|saying no|keep saying no)\\b|\\bwhy are we still saying no\\b/.test(message)) {
+  if (/\b(why|how come)\b.{0,60}\b(no|saying no|keep saying no)\b|\bwhy are we still saying no\b/.test(message)) {
     return "I got stuck repeating myself. I'll answer the actual question now.";
   }
   return reply;
