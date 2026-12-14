@@ -35,19 +35,19 @@ export async function saveSettings(s: BotSettings) {
 /** Enforce the short-reply format even when the model ignores its instructions. */
 function constrainReply(raw: string): string {
   const cleaned = raw
-    .replace(/<think>[\\s\\S]*?<\\/think>/g, "")
-    .replace(/\\*[^*\\n]{1,200}\\*/g, "")
-    .replace(/\\[[^\\]\\n]{1,120}\\]/g, "")
-    .replace(/[\\r\\n]+/g, " ")
-    .replace(/\\s+/g, " ")
+    .replace(/<think>[\s\S]*?<\/think>/g, "")
+    .replace(/\*[^*\n]{1,200}\*/g, "")
+    .replace(/\[[^\]\n]{1,120}\]/g, "")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
     .replace(/^["“']+|["”']+$/g, "")
     .trim();
 
   if (!cleaned) return "...";
 
   // Keep only the first sentence so the bot cannot continue into a monologue.
-  const firstSentence = cleaned.match(/^.*?[.!?](?=\\s|$)/)?.[0] ?? cleaned;
-  const words = firstSentence.split(/\\s+/).filter(Boolean);
+  const firstSentence = cleaned.match(/^.*?[.!?](?=\s|$)/)?.[0] ?? cleaned;
+  const words = firstSentence.split(/\s+/).filter(Boolean);
   if (words.length <= MAX_REPLY_WORDS) return firstSentence.trim();
 
   return `${words.slice(0, MAX_REPLY_WORDS).join(" ").replace(/[,:;.!?]+$/, "")}.`;
@@ -79,7 +79,7 @@ export async function think(channelId: string, author: string, text: string, voi
       ? "This is spoken in a busy Discord voice channel. Keep it natural and easy to understand. No emojis, markdown, or links. If no response is useful, reply exactly [SILENCE]."
       : "Use plain text. No action text in asterisks, no markdown roleplay, and no unsolicited commentary.",
     "Messages are prefixed with the speaker's name.",
-  ].join("\\n");
+  ].join("\n");
 
   const key = process.env["NVIDIA_API_KEY"];
   if (!key) throw new Error("NVIDIA_API_KEY is not set");
@@ -116,7 +116,7 @@ export async function think(channelId: string, author: string, text: string, voi
 
 /** Render text with the SAM voice as a WAV file. */
 export function speak(text: string, s: Pick<BotSettings, "sam_pitch" | "sam_speed">): Uint8Array {
-  const clean = text.replace(/[^\\x20-\\x7E]/g, " ").replace(/[*_`~>#|]/g, "").slice(0, 600);
+  const clean = text.replace(/[^\x20-\x7E]/g, " ").replace(/[*_`~>#|]/g, "").slice(0, 600);
   const sam = new SamJs({ pitch: s.sam_pitch, speed: s.sam_speed });
   return sam.wav(clean || "error");
 }
