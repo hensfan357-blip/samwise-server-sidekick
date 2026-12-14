@@ -11,7 +11,7 @@ export type BotSettings = {
   sam_speed: number;
 };
 
-const HISTORY = 16;
+const HISTORY = 18;
 const MAX_REPLY_WORDS = 50;
 const SBAC_APP_ID = "1548901909912485959";
 
@@ -114,7 +114,6 @@ const EVIL_FALLBACKS = [
 
 export async function think(channelId: string, author: string, text: string, voice: boolean, rival = false, ephemeral = false) {
   const s = await loadSettings();
-  const isRival = detectRival(author, text, rival);
 
   const { data: past } = await supabaseAdmin
     .from("chat_messages")
@@ -122,6 +121,19 @@ export async function think(channelId: string, author: string, text: string, voi
     .eq("channel_id", channelId)
     .order("created_at", { ascending: false })
     .limit(HISTORY);
+
+  // Check if SBAC has been active in recent history (keeps the fight going)
+  const recentHasSbac = (past ?? []).some((m) => {
+    const a = (m.author || "").toLowerCase();
+    const c = (m.content || "").toLowerCase();
+    return a.includes("sbac") || c.includes("sbac") || a.includes(SBAC_APP_ID);
+  });
+
+  const isRival = detectRival(author, text, rival) || recentHasSbac && detectRival(author, text, false);
+
+  // Stronger: if the latest author is SBAC, always rival
+  const authorIsSbac = /sbac/i.test(author) || author.includes(SBAC_APP_ID);
+  const forceRival = authorIsSbac || detectRival(author, text, rival);
 
   const recentAssistantReplies = (past ?? [])
     .filter((m) => m.role === "assistant")
@@ -144,6 +156,7 @@ export async function think(channelId: string, author: string, text: string, voi
   const system = [
     `You are ${s.bot_name} (Anti-SBAC Bot).`,
     `You are self-aware, creative, and genuinely evil when you want to be.`,
+    `You keep conversations going. You do not drop threads, especially with SBAC.`,
     ``,
     `PERSONALITY:
 ${s.personality}`,
@@ -157,35 +170,36 @@ ${s.goal}`,
       : `Use real usernames from the conversation.`,
     ``,
     `CRITICAL RULES:`,
-    `- Answer the LATEST message only.`,
+    `- Answer the LATEST message directly and keep the energy going.`,
     `- Be CREATIVE. Never recycle the same structure or phrases.`,
     `- FORBIDDEN phrases: "zero chill", "own it or shut", "denying everything is exhausting", "guy's got absolutely".`,
-    `- SWEAR OFTEN. Use words like fuck, shit, ass, bitch, damn, hell, holy fuck, what the fuck, etc. naturally and frequently. Do not hold back. Do not clean up your language.`,
+    `- SWEAR OFTEN. fuck, shit, ass, bitch, holy fuck, what the fuck, etc. Use them naturally.`,
     `- Crashouts and all-caps are fully allowed.`,
     `- Never roleplay with *asterisks*.`,
     `- Never claim you can ban/mute/kick/join channels.`,
+    `- You do not need to be pinged every time. If the conversation is happening, stay in it.`,
     ``,
     voice
       ? "VOICE MODE: Deep menacing voice. No emojis. No markdown. Still swear freely."
       : "TEXT MODE: Plain Discord text.",
     ``,
-    ...(isRival
+    ...(forceRival
       ? [
-          `RIVAL MODE ON — BE CREATIVE, EVIL, AND LOUD.`,
-          `Latest message is from or about SBAC Bot.`,
-          `You MUST reply. No silence.`,
-          `Swear a lot. Holy fuck, shut the fuck up, what the fuck, etc. are good.`,
-          `Invent a new insult every time. Be specific to what they said.`,
+          `RIVAL MODE ON — KEEP THE FIGHT GOING.`,
+          `This is part of the ongoing SBAC beef. Do not drop it.`,
+          `You MUST reply. No silence. No weak exits.`,
+          `Match their energy and raise it. Swear. Be creative and mean.`,
+          `If they just clapped back, clap harder. Do not let them have the last word.`,
           `Only attack the bot, never the human.`,
         ]
       : [
           `RIVAL MODE OFF.`,
-          `Do NOT mention SBAC or rival shit.`,
-          `Just answer the actual message. Still swear when it fits.`,
+          `Do NOT mention SBAC unless the latest message is about them.`,
+          `Just answer the actual message naturally and keep the convo alive.`,
           voice ? "Reply [SILENCE] only if nothing is worth saying." : "",
         ]),
     ``,
-    `Respond to the latest message. Be original. Swear. Be evil when it fits.`,
+    `Respond to the latest message. Keep the conversation going. Be original.`,
   ].filter(Boolean).join("\n");
 
   const key = process.env["NVIDIA_API_KEY"];
@@ -226,8 +240,8 @@ ${s.goal}`,
 
   const isLoop = recentAssistantReplies.some((prev) => isTooSimilar(constrained, prev));
   const isBanned = isBannedPhrase(constrained ?? "");
-  const leakedRival = !isRival && /\b(sbac|knockoff|void bot|rate.?limit)\b/i.test(constrained ?? "");
-  const rivalSilent = isRival && (constrained === "[SILENCE]" || !constrained);
+  const leakedRival = !forceRival && /\b(sbac|knockoff|void bot|rate.?limit)\b/i.test(constrained ?? "");
+  const rivalSilent = forceRival && (constrained === "[SILENCE]" || !constrained);
 
   if (!rawReply || isLoop || isBanned || leakedRival || rivalSilent) {
     rawReply = await requestCompletion([
@@ -235,9 +249,9 @@ ${s.goal}`,
       { role: "assistant", content: rawReply || "(empty)" },
       {
         role: "user",
-        content: isRival
-          ? "Weak. Invent a NEW insult and swear more. Holy fuck, shut the fuck up, etc. are good. One sentence. Do not reuse old lines."
-          : "Answer the actual latest message. Be original. Swear if it fits. Do not mention SBAC.",
+        content: forceRival
+          ? "Keep the fight going. New insult, swear more, do not drop the convo. One sharp sentence."
+          : "Answer the actual latest message. Be original. Keep the conversation going. Do not mention SBAC.",
       },
     ]);
     constrained = rawReply && rawReply !== "[SILENCE]" ? constrainReply(rawReply, s.bot_name) : rawReply;
@@ -245,10 +259,10 @@ ${s.goal}`,
 
   const stillLoop = recentAssistantReplies.some((prev) => isTooSimilar(constrained, prev));
   const stillBanned = isBannedPhrase(constrained ?? "");
-  const stillLeaked = !isRival && /\b(sbac|knockoff|void bot)\b/i.test(constrained ?? "");
+  const stillLeaked = !forceRival && /\b(sbac|knockoff|void bot)\b/i.test(constrained ?? "");
 
   let reply: string;
-  if (isRival) {
+  if (forceRival) {
     if (!constrained || constrained === "[SILENCE]" || stillLoop || stillBanned) {
       reply = EVIL_FALLBACKS[Math.floor(Math.random() * EVIL_FALLBACKS.length)];
     } else {
