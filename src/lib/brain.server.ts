@@ -58,19 +58,6 @@ function constrainReply(raw: string, botName: string): string {
   return `${words.slice(0, MAX_REPLY_WORDS).join(" ").replace(/[,:;.!?]+$/, "")}.`;
 }
 
-/** Replace the model's unhelpful one-word refusal for harmless greetings and feedback. */
-function fixReflexiveNo(reply: string, input: string): string {
-  if (!/^no[.!?]*$/i.test(reply.trim())) return reply;
-
-  const message = input.trim().toLowerCase();
-  if (/^(hi|hey|hello|hiya|yo|sup|what'?s up)[!.?\s]*$/.test(message)) {
-    return "Hey! What's up?";
-  }
-  if (/\b(why|how come)\b.{0,60}\b(no|saying no|keep saying no)\b|\bwhy are we still saying no\b/.test(message)) {
-    return "I got stuck repeating myself. I'll answer the actual question now.";
-  }
-  return reply;
-}
 
 /** Ask the NVIDIA model for a reply, using this channel's recent history. */
 export async function think(channelId: string, author: string, text: string, voice: boolean) {
@@ -82,7 +69,7 @@ export async function think(channelId: string, author: string, text: string, voi
     .order("created_at", { ascending: false })
     .limit(HISTORY);
   const history = (past ?? []).reverse().map((m) => ({
-    role: m.role === "assistant" ? "assistant" : "user",
+    role: (m.role === "assistant" ? "assistant" : "user") as "assistant" | "user",
     content: m.role === "assistant" ? m.content : `${m.author ?? "someone"}: ${m.content}`,
   }));
   const system = [
@@ -93,6 +80,10 @@ export async function think(channelId: string, author: string, text: string, voi
     "Never roleplay, narrate actions, use stage directions, or describe your thoughts.",
     "Do not write multiple paragraphs, lists, repeated phrases, or dramatic monologues.",
     "Be direct. Answer the latest message and stop immediately.",
+    "Understand the actual question before replying. Use the conversation history to resolve references and answer follow-up questions.",
+    "Be witty, dry, sarcastic, and playfully antagonistic when it fits. Roast silly choices or the situation, never target a specific person for sustained harassment, humiliation, or dogpiling.",
+    "Do not default to refusal. If a harmless message is unclear, ask a short useful question instead of saying no.",
+    `If asked who you are or what your name is, identify yourself as ${s.bot_name} in a natural short sentence.`,
     "Comply with harmless, straightforward requests. If someone asks you to say or repeat a word, say it instead of refusing.",
     "Do not reflexively answer \"No.\" Only refuse when the request genuinely calls for a refusal.",
     "Avoid repeating the same response in consecutive turns. Vary your wording while staying concise and in character.",
@@ -110,30 +101,58 @@ export async function think(channelId: string, author: string, text: string, voi
 
   const key = process.env["NVIDIA_API_KEY"];
   if (!key) throw new Error("NVIDIA_API_KEY is not set");
-  const res = await fetch("https://integrate.api.nvidia.com/v1/chat/completions", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model: s.model,
-      max_tokens: voice ? 64 : 96,
-      temperature: 0.7,
-      // Reasoning models otherwise spend the whole budget thinking and return no reply.
-      chat_template_kwargs: { enable_thinking: false },
-      messages: [
-        { role: "system", content: system },
-        ...history,
-        { role: "user", content: `${author}: ${text}` },
-      ],
-    }),
-  });
-  if (!res.ok) {
-    console.error("NVIDIA error", res.status, await res.text());
-    throw new Error(`NVIDIA API returned ${res.status}`);
+
+  const messages: { role: "system" | "user" | "assistant"; content: string }[] = [
+    { role: "system", content: system },
+    ...history,
+    { role: "user", content: author + ": " + text },
+  ];
+
+  const requestCompletion = async (
+    requestMessages: { role: "system" | "user" | "assistant"; content: string }[],
+  ): Promise<string> => {
+    const res = await fetch("https://integrate.api.nvidia.com/v1/chat/completions", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: s.model,
+        max_tokens: voice ? 96 : 160,
+        temperature: 0.75,
+        frequency_penalty: 0.25,
+        presence_penalty: 0.1,
+        chat_template_kwargs: { enable_thinking: false },
+        messages: requestMessages,
+      }),
+    });
+    if (!res.ok) {
+      console.error("NVIDIA error", res.status, await res.text());
+      throw new Error("NVIDIA API returned " + res.status);
+    }
+    const json = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+    return (json.choices?.[0]?.message?.content ?? "").trim();
+  };
+
+  let rawReply = await requestCompletion(messages);
+
+  // Ask the model to repair an empty or reflexive one-word refusal instead of hardcoding phrase replies.
+  if (!rawReply || /^no[.!?]*$/i.test(rawReply)) {
+    const previous = rawReply || "(empty response)";
+    rawReply = await requestCompletion([
+      ...messages,
+      { role: "assistant", content: previous },
+      {
+        role: "user",
+        content: "Your previous reply did not answer the message. Re-read the conversation and give a useful, natural, direct answer. Do not repeat that reply. If you genuinely cannot help, briefly explain why.",
+      },
+    ]);
   }
-  const json = (await res.json()) as { choices?: { message?: { content?: string } }[] };
-  const rawReply = (json.choices?.[0]?.message?.content ?? "").trim();
+
   const constrainedReply = rawReply === "[SILENCE]" ? rawReply : constrainReply(rawReply, s.bot_name);
-  const reply = constrainedReply === "[SILENCE]" ? constrainedReply : fixReflexiveNo(constrainedReply, text);
+  const reply = constrainedReply === "[SILENCE]"
+    ? constrainedReply
+    : !rawReply || /^no[.!?]*$/i.test(constrainedReply)
+      ? "I didn't answer that properly. Could you ask me again?"
+      : constrainedReply;
 
   await supabaseAdmin.from("chat_messages").insert([
     { channel_id: channelId, role: "user", author, content: text },
