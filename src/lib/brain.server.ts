@@ -59,6 +59,28 @@ function constrainReply(raw: string, botName: string): string {
 }
 
 
+/** Recognize common short-form Discord small talk. */
+function isSmallTalkPrompt(input: string): "checkin" | "greeting" | null {
+  const message = input.trim().toLowerCase().replace(/[!?.,]+$/g, "");
+  if (/^(wyd|wut you doing|what are you doing|what're you doing|what is up|what's up|sup|wassup|what you up to)$/.test(message)) return "checkin";
+  if (/^(hi|hey|hello|hiya|yo|heya)$/.test(message)) return "greeting";
+  return null;
+}
+
+function isUnhelpfulSmallTalkReply(reply: string, kind: "checkin" | "greeting" | null): boolean {
+  if (!kind) return false;
+  const normalized = reply.trim().toLowerCase().replace(/[!?.,]+$/g, "");
+  if (kind === "checkin") return /^(hi|hey|hello|not much|nothing|nm|same old)$/.test(normalized);
+  return /^(hi|hey|hello)$/.test(normalized);
+}
+
+function fallbackForInput(input: string): string {
+  const kind = isSmallTalkPrompt(input);
+  if (kind === "checkin") return "Not much, just hanging out here. What are you up to?";
+  if (kind === "greeting") return "Hey! What's up?";
+  return "I missed that one. Could you rephrase it?";
+}
+
 /** Ask the NVIDIA model for a reply, using this channel's recent history. */
 export async function think(channelId: string, author: string, text: string, voice: boolean, rival = false) {
   const s = await loadSettings();
@@ -80,6 +102,10 @@ export async function think(channelId: string, author: string, text: string, voi
     "Never roleplay, narrate actions, use stage directions, or describe your thoughts.",
     "Do not write multiple paragraphs, lists, repeated phrases, or dramatic monologues.",
     "Be direct. Answer the latest message and stop immediately.",
+    "Understand casual Discord conversation, slang, abbreviations, and short messages before replying.",
+    "Common slang: \"wyd\" means \"what are you doing?\"; \"wya\" means \"where are you?\"; \"sup\" means \"what is up?\".",
+    "For \"wyd\", answer what you are doing in a natural conversational way, then optionally ask what the speaker is doing. Never answer only \"Hi.\" to a check-in.",
+    "For greetings like \"hi\" or \"hey\", greet the speaker naturally and invite conversation without repeating the same word.",
     "Understand the actual question before replying. Use the conversation history to resolve references and answer follow-up questions.",
     "Be witty, dry, sarcastic, and playfully antagonistic when it fits. Roast silly choices or the situation, never target a specific person for sustained harassment, humiliation, or dogpiling.",
     "Do not default to refusal. If a harmless message is unclear, ask a short useful question instead of saying no.",
@@ -142,15 +168,17 @@ export async function think(channelId: string, author: string, text: string, voi
 
   let rawReply = await requestCompletion(messages);
 
-  // Ask the model to repair an empty or reflexive one-word refusal instead of hardcoding phrase replies.
-  if (!rawReply || /^no[.!?]*$/i.test(rawReply)) {
+  // Retry empty/reflexive replies and generic greetings that fail to answer casual check-ins.
+  const smallTalkKind = isSmallTalkPrompt(text);
+  const initialConstrained = rawReply && rawReply !== "[SILENCE]" ? constrainReply(rawReply, s.bot_name) : rawReply;
+  if (!rawReply || /^no[.!?]*$/i.test(rawReply) || isUnhelpfulSmallTalkReply(initialConstrained ?? "", smallTalkKind)) {
     const previous = rawReply || "(empty response)";
     rawReply = await requestCompletion([
       ...messages,
       { role: "assistant", content: previous },
       {
         role: "user",
-        content: "Your previous reply did not answer the message. Re-read the conversation and give a useful, natural, direct answer. Do not repeat that reply. If you genuinely cannot help, briefly explain why.",
+        content: "Your previous reply was unhelpful. Re-read the exact latest message and answer its meaning, not just its tone. Interpret common Discord slang: \"wyd\" means \"what are you doing?\". For a check-in, say what you are doing conversationally. For a greeting, greet naturally. Do not answer a check-in with only \"Hi\" or \"Hello\". Do not repeat the previous reply. Keep it concise.",
       },
     ]);
   }
@@ -158,8 +186,8 @@ export async function think(channelId: string, author: string, text: string, voi
   const constrainedReply = rawReply === "[SILENCE]" ? rawReply : constrainReply(rawReply, s.bot_name);
   const reply = constrainedReply === "[SILENCE]"
     ? constrainedReply
-    : !rawReply || /^no[.!?]*$/i.test(constrainedReply)
-      ? "I didn't answer that properly. Could you ask me again?"
+    : !rawReply || /^no[.!?]*$/i.test(constrainedReply) || isUnhelpfulSmallTalkReply(constrainedReply, smallTalkKind)
+      ? fallbackForInput(text)
       : constrainedReply;
 
   await supabaseAdmin.from("chat_messages").insert([
