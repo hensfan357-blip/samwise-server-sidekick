@@ -74,12 +74,34 @@ async function transcribeAudio(wav) {
 }
 
 // ---------- text ----------
+// Deduplicate repeated gateway deliveries within this worker process.
+// Keep Railway at one worker replica; this map cannot coordinate separate replicas.
+const processedMessageIds = new Map();
+const MESSAGE_DEDUPE_TTL_MS = 10 * 60_000;
+function claimMessage(messageId) {
+  const now = Date.now();
+  const previous = processedMessageIds.get(messageId);
+  if (previous && now - previous < MESSAGE_DEDUPE_TTL_MS) return false;
+  processedMessageIds.set(messageId, now);
+  if (processedMessageIds.size > 3000) {
+    for (const [id, seenAt] of processedMessageIds) {
+      if (now - seenAt >= MESSAGE_DEDUPE_TTL_MS || processedMessageIds.size > 2500) processedMessageIds.delete(id);
+      if (processedMessageIds.size <= 2500) break;
+    }
+  }
+  return true;
+}
+
 // This exact bot account is SBAC Bot. Rival reactions are channel-cooldown limited.
 const RIVAL_BOT_ID = "1548901909912485959";
 const rivalReplyAt = new Map();
 const RIVAL_REPLY_COOLDOWN_MS = 25_000;
 
 client.on(Events.MessageCreate, async (msg) => {
+  if (!claimMessage(msg.id)) {
+    console.warn("[dedupe] Ignored duplicate message " + msg.id + " on instance " + (process.env.RAILWAY_REPLICA_ID ?? process.env.HOSTNAME ?? process.pid));
+    return;
+  }
   if (msg.author.id === RIVAL_BOT_ID) {
     if (msg.guild) await reactToRivalBot(msg).catch((error) => console.error("[rival] Reaction failed:", error));
     return;
@@ -335,5 +357,5 @@ function pcmToWav(pcm, rate, channels) {
   return Buffer.concat([h, pcm]);
 }
 
-client.once(Events.ClientReady, (c) => console.log(`Logged in as ${c.user.tag}`));
+client.once(Events.ClientReady, (c) => console.log("Logged in as " + c.user.tag + "; worker instance " + (process.env.RAILWAY_REPLICA_ID ?? process.env.HOSTNAME ?? process.pid)));
 client.login(DISCORD_BOT_TOKEN);
