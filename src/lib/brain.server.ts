@@ -81,8 +81,19 @@ function fallbackForInput(input: string): string {
   return "I missed that one. Could you rephrase it?";
 }
 
+/** Catch the voice-connection greeting leaking into ordinary chat replies. */
+function isConnectionGreetingReply(reply: string): boolean {
+  const normalized = reply.trim().toLowerCase().replace(/[.!?]+$/g, "");
+  return normalized === "i am in the channel" || normalized === "i am in the channel talk to me";
+}
+
+function fallbackForBadReply(input: string): string {
+  const smallTalk = fallbackForInput(input);
+  if (isSmallTalkPrompt(input)) return smallTalk;
+  return "My reply got stuck on the wrong track. Could you say that again?";
+}
 /** Ask the NVIDIA model for a reply, using this channel's recent history. */
-export async function think(channelId: string, author: string, text: string, voice: boolean, rival = false) {
+export async function think(channelId: string, author: string, text: string, voice: boolean, rival = false, ephemeral = false) {
   const s = await loadSettings();
   const { data: past } = await supabaseAdmin
     .from("chat_messages")
@@ -171,14 +182,14 @@ export async function think(channelId: string, author: string, text: string, voi
   // Retry empty/reflexive replies and generic greetings that fail to answer casual check-ins.
   const smallTalkKind = isSmallTalkPrompt(text);
   const initialConstrained = rawReply && rawReply !== "[SILENCE]" ? constrainReply(rawReply, s.bot_name) : rawReply;
-  if (!rawReply || /^no[.!?]*$/i.test(rawReply) || isUnhelpfulSmallTalkReply(initialConstrained ?? "", smallTalkKind)) {
+  if (!rawReply || /^no[.!?]*$/i.test(rawReply) || isUnhelpfulSmallTalkReply(initialConstrained ?? "", smallTalkKind) || (!voice && isConnectionGreetingReply(initialConstrained ?? ""))) {
     const previous = rawReply || "(empty response)";
     rawReply = await requestCompletion([
       ...messages,
       { role: "assistant", content: previous },
       {
         role: "user",
-        content: "Your previous reply was unhelpful. Re-read the exact latest message and answer its meaning, not just its tone. Interpret common Discord slang: \"wyd\" means \"what are you doing?\". For a check-in, say what you are doing conversationally. For a greeting, greet naturally. Do not answer a check-in with only \"Hi\" or \"Hello\". Do not repeat the previous reply. Keep it concise.",
+        content: "Your previous reply was unrelated or unhelpful. Ignore the previous answer and any voice-connection greeting. Answer the latest user message directly and specifically. If they ask what you think about something, give an actual opinion. Interpret common Discord slang, including \"wyd\" as \"what are you doing?\". Do not say \"I am in the channel\" unless they asked whether you joined voice. Do not repeat the previous answer. Keep it concise.",
       },
     ]);
   }
@@ -186,14 +197,16 @@ export async function think(channelId: string, author: string, text: string, voi
   const constrainedReply = rawReply === "[SILENCE]" ? rawReply : constrainReply(rawReply, s.bot_name);
   const reply = constrainedReply === "[SILENCE]"
     ? constrainedReply
-    : !rawReply || /^no[.!?]*$/i.test(constrainedReply) || isUnhelpfulSmallTalkReply(constrainedReply, smallTalkKind)
-      ? fallbackForInput(text)
+    : !rawReply || /^no[.!?]*$/i.test(constrainedReply) || isUnhelpfulSmallTalkReply(constrainedReply, smallTalkKind) || (!voice && isConnectionGreetingReply(constrainedReply))
+      ? fallbackForBadReply(text)
       : constrainedReply;
 
-  await supabaseAdmin.from("chat_messages").insert([
-    { channel_id: channelId, role: "user", author, content: text },
-    { channel_id: channelId, role: "assistant", author: s.bot_name, content: reply },
-  ]);
+  if (!ephemeral) {
+    await supabaseAdmin.from("chat_messages").insert([
+      { channel_id: channelId, role: "user", author, content: text },
+      { channel_id: channelId, role: "assistant", author: s.bot_name, content: reply },
+    ]);
+  }
   return { reply, settings: s };
 }
 
