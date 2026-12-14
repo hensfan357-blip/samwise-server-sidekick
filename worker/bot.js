@@ -74,7 +74,16 @@ async function transcribeAudio(wav) {
 }
 
 // ---------- text ----------
+// This exact bot account is SBAC Bot. Rival reactions are channel-cooldown limited.
+const RIVAL_BOT_ID = "1548901909912485959";
+const rivalReplyAt = new Map();
+const RIVAL_REPLY_COOLDOWN_MS = 25_000;
+
 client.on(Events.MessageCreate, async (msg) => {
+  if (msg.author.id === RIVAL_BOT_ID) {
+    if (msg.guild) await reactToRivalBot(msg).catch((error) => console.error("[rival] Reaction failed:", error));
+    return;
+  }
   if (msg.author.bot) return;
   // Remove this bot's actual Discord mention by ID. This also works for nickname mentions.
   // Strip optional list numbering so "1. @Bot join" is still understood as a command.
@@ -110,6 +119,28 @@ client.on(Events.MessageCreate, async (msg) => {
     await msg.reply("My circuits glitched. Try again.");
   }
 });
+
+async function reactToRivalBot(msg) {
+  const text = msg.content.trim().slice(0, 1500);
+  if (!text) return;
+
+  const now = Date.now();
+  const lastReply = rivalReplyAt.get(msg.channelId) ?? 0;
+  if (now - lastReply < RIVAL_REPLY_COOLDOWN_MS) return;
+  rivalReplyAt.set(msg.channelId, now);
+
+  const displayName = msg.member?.displayName ?? msg.author.globalName ?? msg.author.username;
+  const author = "SBAC Bot (" + displayName + ", rival bot)";
+  const { reply } = await brainChat({
+    channelId: msg.channelId,
+    author,
+    text: 'SBAC Bot just said: "' + text + '"',
+    rival: true,
+  });
+
+  if (!reply || reply.trim() === "[SILENCE]") return;
+  await msg.reply({ content: reply.slice(0, 500), allowedMentions: { parse: [] } });
+}
 
 // ---------- voice ----------
 const players = new Map(); // guildId -> { player, queue: Buffer[] }
