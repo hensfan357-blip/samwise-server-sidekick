@@ -14,6 +14,10 @@ export type BotSettings = {
 const HISTORY = 24;
 const MAX_REPLY_WORDS = 52;
 
+// Forced deeper + more menacing voice for VC (overrides dashboard if needed)
+const MENACING_PITCH = 32;   // lower = deeper
+const MENACING_SPEED = 68;   // slightly slower = more deliberate
+
 export async function loadSettings(): Promise<BotSettings> {
   const { data, error } = await supabaseAdmin
     .from("bot_settings")
@@ -128,7 +132,15 @@ ${s.goal}`,
     `- Keep it usually 1-3 short sentences. You can go a little longer if the bit needs it.`,
     ``,
     voice
-      ? "VOICE MODE: You're talking out loud through the old SAM voice. Speak naturally. No emojis, no markdown, no links. If you got nothing worth saying, reply exactly [SILENCE]."
+      ? [
+          "VOICE MODE (IMPORTANT):",
+          "You are speaking out loud in a Discord voice channel through a deep, menacing, slightly robotic voice.",
+          "Speak slower and more deliberate than text. Sound cold, confident, and a little threatening even when you're joking.",
+          "No emojis. No markdown. No links. No stage directions.",
+          "You know exactly who is talking because the speaker name is given to you.",
+          "If the speaker is marked as SBAC Bot (rival), you are in combat. Cook them.",
+          "If you have nothing worth saying out loud, reply exactly [SILENCE].",
+        ].join("\n")
       : "TEXT MODE: Plain Discord text. Sound like a person in the chat, not a bot announcement.",
     ``,
     ...(rival ? [
@@ -213,10 +225,15 @@ ${s.goal}`,
   return { reply, settings: s };
 }
 
-/** Render text with the SAM voice as a WAV file. */
+/** Render text with the SAM voice as a WAV file. Forces deeper + more menacing tone in VC. */
 export function speak(text: string, s: Pick<BotSettings, "sam_pitch" | "sam_speed">): Uint8Array {
   const clean = text.replace(/[^\x20-\x7E]/g, " ").replace(/[*_`~>#|]/g, "").slice(0, 600);
-  const sam = new SamJs({ pitch: s.sam_pitch, speed: s.sam_speed });
+
+  // Force a deeper, slower, more menacing delivery for voice
+  const pitch = Math.min(s.sam_pitch, MENACING_PITCH);
+  const speed = Math.min(s.sam_speed, MENACING_SPEED);
+
+  const sam = new SamJs({ pitch, speed });
   return sam.wav(clean || "error");
 }
 
