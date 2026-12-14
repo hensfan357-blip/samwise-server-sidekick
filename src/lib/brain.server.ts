@@ -186,7 +186,7 @@ export async function think(channelId: string, author: string, text: string, voi
   const constrainedReply = rawReply === "[SILENCE]" ? rawReply : constrainReply(rawReply, s.bot_name);
   const reply = constrainedReply === "[SILENCE]"
     ? constrainedReply
-    : !rawReply || /^no[.!?]*$/i.test(constrainedReply)
+    : !rawReply || /^no[.!?]*$/i.test(constrainedReply) || isUnhelpfulSmallTalkReply(constrainedReply, smallTalkKind)
       ? fallbackForInput(text)
       : constrainedReply;
 
