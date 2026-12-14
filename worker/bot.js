@@ -1,5 +1,5 @@
 // Always-on Discord worker: stays in servers and voice channels, sends what people
-// say to the private Faster-Whisper service, then asks the brain to reply (SAM voice).
+// say to the private Faster-Whisper service, then asks the brain to reply (Piper voice).
 import { Client, GatewayIntentBits, Partials, Events } from "discord.js";
 import {
   joinVoiceChannel, getVoiceConnection, EndBehaviorType, createAudioPlayer,
@@ -80,7 +80,7 @@ client.on(Events.MessageCreate, async (msg) => {
   // Strip optional list numbering so "1. @Bot join" is still understood as a command.
   const text = msg.content
     .replace(new RegExp(`<@!?${client.user.id}>`, "g"), "")
-    .replace(/^\\s*\\d+[.)]\\s*/, "")
+    .replace(/^\s*\d+[.)]\s*/, "")
     .trim();
   if (!text) return;
 
