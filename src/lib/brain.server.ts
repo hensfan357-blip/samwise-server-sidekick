@@ -33,7 +33,9 @@ export async function saveSettings(s: BotSettings) {
 }
 
 /** Enforce the short-reply format even when the model ignores its instructions. */
-function constrainReply(raw: string): string {
+function constrainReply(raw: string, botName: string): string {
+  const escapedBotName = botName.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\\function constrainReply(raw: string): string {");
+  const botPrefix = new RegExp(`^\\\\s*${escapedBotName}\\\\s*:\\s*`, "i");
   const cleaned = raw
     .replace(/<think>[\s\S]*?<\/think>/g, "")
     .replace(/\*[^*\n]{1,200}\*/g, "")
@@ -105,7 +107,7 @@ export async function think(channelId: string, author: string, text: string, voi
   }
   const json = (await res.json()) as { choices?: { message?: { content?: string } }[] };
   const rawReply = (json.choices?.[0]?.message?.content ?? "").trim();
-  const reply = rawReply === "[SILENCE]" ? rawReply : constrainReply(rawReply);
+  const reply = rawReply === "[SILENCE]" ? rawReply : constrainReply(rawReply, s.bot_name);
 
   await supabaseAdmin.from("chat_messages").insert([
     { channel_id: channelId, role: "user", author, content: text },
