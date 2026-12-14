@@ -7,6 +7,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIPER_VOICE=en_US-ryan-medium \
     PIPER_MODEL_PATH=/models/en_US-ryan-medium.onnx
 
+# Install ffmpeg for the pixelation / lo-fi effect
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
