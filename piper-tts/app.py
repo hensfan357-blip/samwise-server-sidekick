@@ -14,8 +14,9 @@ API_KEY = os.environ.get("PIPER_API_KEY", "")
 VOICE_NAME = os.environ.get("PIPER_VOICE", "en_US-ryan-medium")
 VOICE_PATH = os.environ.get("PIPER_MODEL_PATH", f"/models/{VOICE_NAME}.onnx")
 
-# Slightly slower = deeper / more deliberate feel
-SPEECH_SPEED = min(1.3, max(0.75, float(os.environ.get("PIPER_LENGTH_SCALE", "1.08"))))
+# Higher length_scale = slower = deeper / more deliberate
+# 1.15–1.25 feels noticeably deeper and heavier
+SPEECH_SPEED = min(1.4, max(0.8, float(os.environ.get("PIPER_LENGTH_SCALE", "1.18"))))
 
 if not API_KEY:
     raise RuntimeError("PIPER_API_KEY must be set")
