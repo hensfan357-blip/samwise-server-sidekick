@@ -149,6 +149,26 @@ async function joinUser(msg) {
     });
 
     console.log(`[voice] Connected to ${vc.name} in ${vc.guild.name}`);
+
+    // Play a short SAM greeting after Ready. This confirms outbound voice audio works;
+    // it is not required by Discord to unlock incoming voice packets.
+    try {
+      const { reply, audio } = await brainChat({
+        channelId: vc.id,
+        author: client.user.username,
+        text: 'For a voice connection test, say exactly: "I am in the channel. Talk to me." Do not add anything else.',
+        speak: true,
+      });
+      if (audio) {
+        console.log(`[voice] Playing join greeting: ${reply}`);
+        enqueue(state, Buffer.from(audio, "base64"));
+      } else {
+        console.warn("[voice] Join greeting returned no audio.");
+      }
+    } catch (greetingError) {
+      console.error("[voice] Join greeting failed:", greetingError);
+    }
+
     return msg.reply("Yeah boi im connected");
   } catch (error) {
     const current = getVoiceConnection(vc.guild.id);
