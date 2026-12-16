@@ -1,10 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { checkWorkerAuth, think, speak, toBase64, hear } from "@/lib/brain.server";
 
-// Official SBAC Bot application ID
 const SBAC_APP_ID = "1548901909912485959";
 
-// Called by the bot worker with a WAV clip of someone talking in a voice channel.
 export const Route = createFileRoute("/api/public/brain/voice")({
   server: {
     handlers: {
@@ -18,14 +16,12 @@ export const Route = createFileRoute("/api/public/brain/voice")({
         const authorId = String(form.get("authorId") ?? "").slice(0, 32);
         const isBot = String(form.get("isBot") ?? "false").toLowerCase() === "true";
         const applicationId = String(form.get("applicationId") ?? "").slice(0, 32);
-        // Optional: worker can tell us if SBAC is currently in the same VC
         const sbacInChannel = String(form.get("sbacInChannel") ?? "false").toLowerCase() === "true";
 
         if (!(audio instanceof Blob) || !channelId) {
           return new Response("Bad request", { status: 400 });
         }
 
-        // Ignore tiny or huge clips
         if (audio.size < 1024 || audio.size > 20_000_000) {
           return Response.json({ transcript: "", reply: null, audio: null });
         }
@@ -35,44 +31,42 @@ export const Route = createFileRoute("/api/public/brain/voice")({
           return Response.json({ transcript, reply: null, audio: null });
         }
 
-        // Strong SBAC detection
         const isRival =
           applicationId === SBAC_APP_ID ||
           authorId === SBAC_APP_ID ||
           (isBot && /sbac/i.test(author)) ||
           /sbac bot/i.test(author);
 
-        // Clear speaker label so the model knows exactly who is talking
         let speakerLabel = author;
-        if (isRival) {
-          speakerLabel = "SBAC Bot (rival)";
-        } else if (isBot) {
-          speakerLabel = `${author} (bot)`;
-        }
+        if (isRival) speakerLabel = "SBAC Bot (rival)";
+        else if (isBot) speakerLabel = `${author} (bot)`;
 
-        // If SBAC is in the VC (even if not the current speaker), make the model aware
-        const contextNote = sbacInChannel && !isRival
-          ? " [Note: SBAC Bot is also currently in this voice channel]"
-          : "";
+        const contextNote =
+          sbacInChannel && !isRival
+            ? " [Note: SBAC Bot is also currently in this voice channel]"
+            : "";
 
         const { reply, settings } = await think(
           channelId,
           speakerLabel,
           transcript + contextNote,
-          true, // voice
+          true,
           isRival,
           false,
         );
 
-        // Don't speak silence
-        if (!reply || reply === "[SILENCE]") {
-          return Response.json({ transcript, reply: null, audio: null, rival: isRival });
-        }
+        // Always speak something if we got a real transcript
+        const finalReply =
+          !reply || reply === "[SILENCE]" || reply === "..."
+            ? isRival
+              ? "I'm still here."
+              : "Yeah."
+            : reply;
 
         return Response.json({
           transcript,
-          reply,
-          audio: toBase64(speak(reply, settings)),
+          reply: finalReply,
+          audio: toBase64(speak(finalReply, settings)),
           rival: isRival,
         });
       },
