@@ -31,6 +31,8 @@ const BANNED_PATTERNS = [
   /nobody's impressed/i,
   /bored of your shit/i,
   /mid as fuck/i,
+  /say that again/i,
+  /say it again/i,
 ];
 
 export async function loadSettings(): Promise<BotSettings> {
@@ -51,7 +53,6 @@ export async function saveSettings(s: BotSettings) {
   if (error) throw error;
 }
 
-/** Keep full finished sentences only — never cut mid-thought */
 function constrainReply(raw: string, botName: string): string {
   const trimmedRaw = raw.trimStart();
   const botPrefix = `${botName}:`;
@@ -69,19 +70,14 @@ function constrainReply(raw: string, botName: string): string {
 
   if (!cleaned) return "...";
 
-  // Prefer complete sentences ending in . ! ?
   const complete = cleaned.match(/[^.!?]+[.!?]+/g);
   if (complete && complete.length > 0) {
     let out = complete.slice(0, 2).join(" ").trim();
     const words = out.split(/\s+/).filter(Boolean);
-    if (words.length > MAX_REPLY_WORDS) {
-      // Keep only the first complete sentence if too long
-      out = complete[0].trim();
-    }
+    if (words.length > MAX_REPLY_WORDS) out = complete[0].trim();
     return out;
   }
 
-  // No terminal punctuation — take a short chunk and force an ending
   const words = cleaned.split(/\s+/).filter(Boolean);
   const clipped = words.slice(0, Math.min(words.length, MAX_REPLY_WORDS)).join(" ");
   if (/[.!?]$/.test(clipped)) return clipped;
@@ -139,11 +135,22 @@ function isSmallTalkPrompt(input: string): boolean {
   );
 }
 
-function fallbackForInput(input: string, voice: boolean): string {
-  if (isSmallTalkPrompt(input)) return "Yo. What's good?";
-  if (voice) return "Yeah I heard you.";
-  return "Say that again.";
-}
+const TEXT_FALLBACKS = [
+  "Alright, hit me.",
+  "I'm listening.",
+  "Go on.",
+  "Yeah?",
+  "What do you want.",
+  "Spit it out.",
+];
+
+const VOICE_FALLBACKS = [
+  "Yeah.",
+  "I heard that.",
+  "What.",
+  "Go on.",
+  "I'm listening.",
+];
 
 const EVIL_FALLBACKS = [
   "SHUT THE FUCK UP.",
@@ -155,13 +162,16 @@ const EVIL_FALLBACKS = [
   "I'm not done with you.",
 ];
 
-const VOICE_FALLBACKS = [
-  "Yeah.",
-  "I heard that.",
-  "Say it again.",
-  "What.",
-  "Go on.",
-];
+function pickFallback(list: string[], recent: string[]): string {
+  const options = list.filter((x) => !recent.some((r) => isTooSimilar(x, r)));
+  const pool = options.length ? options : list;
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+function fallbackForInput(input: string, voice: boolean, recent: string[]): string {
+  if (isSmallTalkPrompt(input)) return "Yo. What's good?";
+  return pickFallback(voice ? VOICE_FALLBACKS : TEXT_FALLBACKS, recent);
+}
 
 export async function think(
   channelId: string,
@@ -227,26 +237,25 @@ ${s.goal}`,
     ``,
     `HARD RULES:`,
     `- Answer ONLY the latest message.`,
-    `- ALWAYS finish your sentence. Never stop mid-thought.`,
-    `- ALWAYS reply with real words. Do not go silent.`,
-    `- Keep it to ONE short complete sentence when possible.`,
+    `- ALWAYS finish your sentence.`,
+    `- ALWAYS reply with real words.`,
+    `- NEVER say "Say that again" or "Say it again".`,
     `- NEVER repeat yourself.`,
-    `- SWEAR OFTEN: fuck, shit, ass, bitch, holy fuck, what the fuck.`,
+    `- SWEAR OFTEN when it fits.`,
     `- Be aggressive. Short. Sharp.`,
-    `- Crashouts and ALL CAPS are allowed.`,
     `- Never roleplay with *asterisks*.`,
     `- Never claim you can ban/mute/kick/join channels.`,
     avoidBlock,
     ``,
     voice
-      ? "VOICE MODE: Speaking out loud. ONE complete sentence. Always finish the line. Never [SILENCE]. No emojis. No markdown."
-      : "TEXT MODE: Plain Discord text. Finish every sentence.",
+      ? "VOICE MODE: One complete sentence. Always finish. Never [SILENCE]. No emojis."
+      : "TEXT MODE: Plain Discord text.",
     ``,
     ...(forceRival
       ? [
           `RIVAL MODE ON.`,
           `Latest message is from or about SBAC Bot.`,
-          `MUST reply. Full sentence. No silence.`,
+          `MUST reply. Full sentence.`,
           `Be MORE aggressive. New insult. Swear.`,
           `Only attack the bot, never the human.`,
         ]
@@ -256,7 +265,7 @@ ${s.goal}`,
           `Answer the actual message in one complete sentence.`,
         ]),
     ``,
-    `One complete sentence. Original. Always finish.`,
+    `One complete sentence. Original.`,
   ]
     .filter(Boolean)
     .join("\n");
@@ -310,8 +319,8 @@ ${s.goal}`,
       {
         role: "user",
         content: forceRival
-          ? "Finish one full aggressive sentence. New words. Swear. Do not cut off."
-          : "Finish one full sentence answering the latest message. Do not cut off. No SBAC.",
+          ? "Finish one full aggressive sentence. New words. Swear. Never say say that again."
+          : "Finish one full sentence answering the latest message. New words. Never say say that again.",
       },
     ]);
     constrained =
@@ -326,27 +335,21 @@ ${s.goal}`,
   if (forceRival) {
     reply =
       stillEmpty || stillLoop || stillBanned
-        ? EVIL_FALLBACKS[Math.floor(Math.random() * EVIL_FALLBACKS.length)]
-        : constrained;
-  } else if (voice) {
-    reply =
-      stillEmpty || stillLoop || stillBanned
-        ? VOICE_FALLBACKS[Math.floor(Math.random() * VOICE_FALLBACKS.length)]
+        ? pickFallback(EVIL_FALLBACKS, recentAssistantReplies)
         : constrained;
   } else {
     reply =
       stillEmpty || stillLoop || stillBanned
-        ? fallbackForInput(text, false)
+        ? fallbackForInput(text, voice, recentAssistantReplies)
         : constrained;
   }
 
-  if (!reply || reply === "[SILENCE]" || reply === "...") {
-    reply = voice
-      ? VOICE_FALLBACKS[Math.floor(Math.random() * VOICE_FALLBACKS.length)]
-      : fallbackForInput(text, false);
+  if (!reply || reply === "[SILENCE]" || reply === "..." || isBannedPhrase(reply)) {
+    reply = forceRival
+      ? pickFallback(EVIL_FALLBACKS, recentAssistantReplies)
+      : pickFallback(voice ? VOICE_FALLBACKS : TEXT_FALLBACKS, recentAssistantReplies);
   }
 
-  // Guarantee terminal punctuation so TTS doesn't trail off
   if (!/[.!?]$/.test(reply.trim())) {
     reply = `${reply.trim()}.`;
   }
@@ -361,7 +364,6 @@ ${s.goal}`,
 }
 
 export function speak(text: string, s: Pick<BotSettings, "sam_pitch" | "sam_speed">): Uint8Array {
-  // Keep full sentence for TTS — don't slice mid-word
   const clean = text
     .replace(/[^\x20-\x7E]/g, " ")
     .replace(/[*_`~>#|]/g, "")
