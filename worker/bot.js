@@ -75,6 +75,27 @@ async function transcribeAudio(wav) {
   return String(result.text ?? "").trim();
 }
 
+/** Collect image/gif URLs from attachments + embeds */
+function extractImageUrls(msg) {
+  const urls = [];
+  for (const att of msg.attachments.values()) {
+    const name = (att.name || "").toLowerCase();
+    const type = (att.contentType || "").toLowerCase();
+    const isImage =
+      type.startsWith("image/") ||
+      /\.(png|jpe?g|gif|webp|bmp)$/i.test(name) ||
+      /\.(png|jpe?g|gif|webp|bmp)(\?|$)/i.test(att.url || "");
+    if (isImage && att.url) urls.push(att.url);
+  }
+  for (const emb of msg.embeds || []) {
+    if (emb.image?.url) urls.push(emb.image.url);
+    if (emb.thumbnail?.url) urls.push(emb.thumbnail.url);
+    // Tenor / Giphy style
+    if (emb.url && /\.(gif|png|jpe?g|webp)(\?|$)/i.test(emb.url)) urls.push(emb.url);
+  }
+  return [...new Set(urls)].slice(0, 4);
+}
+
 // ---------- text ----------
 const processedMessageIds = new Map();
 const MESSAGE_DEDUPE_TTL_MS = 10 * 60_000;
@@ -104,10 +125,8 @@ client.on(Events.MessageCreate, async (msg) => {
     return;
   }
 
-  // Never reply to ourselves
   if (msg.author.id === client.user?.id) return;
 
-  // SBAC rival path
   if (msg.author.id === RIVAL_BOT_ID) {
     if (msg.guild) await reactToRivalBot(msg).catch((error) => console.error("[rival] Reaction failed:", error));
     return;
@@ -117,10 +136,12 @@ client.on(Events.MessageCreate, async (msg) => {
     .replace(new RegExp(`<@!?${client.user.id}>`, "g"), "")
     .replace(/^\s*\d+[.)]\s*/, "")
     .trim();
-  if (!text) return;
+  const imageUrls = extractImageUrls(msg);
 
-  // Humans can still trigger join/leave
-  if (!msg.author.bot) {
+  // Need text and/or images
+  if (!text && imageUrls.length === 0) return;
+
+  if (!msg.author.bot && text) {
     if (msg.guild && /^(?:join(?:\s+(?:vc|call|voice))?|come here)$/i.test(text)) return joinUser(msg);
     if (msg.guild && /^(?:leave(?:\s+(?:vc|call|voice))?|go away)$/i.test(text)) {
       getVoiceConnection(msg.guild.id)?.destroy();
@@ -135,7 +156,6 @@ client.on(Events.MessageCreate, async (msg) => {
   const referenced = msg.reference ? await msg.fetchReference().catch(() => null) : null;
   const isReplyToBot = referenced?.author?.id === client.user.id;
 
-  // Other bots: only answer in listen channels, when mentioned, or when they reply to us
   if (msg.author.bot) {
     if (!mentioned && !isReplyToBot && !listening) return;
     const now = Date.now();
@@ -155,7 +175,8 @@ client.on(Events.MessageCreate, async (msg) => {
     const { reply } = await brainChat({
       channelId: msg.channelId,
       author,
-      text,
+      text: text || (imageUrls.length ? "[sent an image/gif]" : ""),
+      imageUrls,
       rival: false,
     });
     if (!reply || reply.trim() === "[SILENCE]") return;
@@ -168,7 +189,8 @@ client.on(Events.MessageCreate, async (msg) => {
 
 async function reactToRivalBot(msg) {
   const text = msg.content.trim().slice(0, 1500);
-  if (!text) return;
+  const imageUrls = extractImageUrls(msg);
+  if (!text && imageUrls.length === 0) return;
 
   const now = Date.now();
   const lastReply = rivalReplyAt.get(msg.channelId) ?? 0;
@@ -180,7 +202,8 @@ async function reactToRivalBot(msg) {
   const { reply } = await brainChat({
     channelId: msg.channelId,
     author,
-    text: 'SBAC Bot just said: "' + text + '"',
+    text: text ? ('SBAC Bot just said: "' + text + '"') : "SBAC Bot sent media.",
+    imageUrls,
     rival: true,
   });
 
@@ -235,7 +258,6 @@ async function joinUser(msg) {
       playNext(state);
     });
 
-    // Listen to anyone speaking in VC, including bots (except ourselves)
     conn.receiver.speaking.on("start", (userId) => {
       if (userId === client.user.id) return;
       state.lastActivityAt = Date.now();
