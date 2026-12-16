@@ -12,7 +12,7 @@ export type BotSettings = {
 };
 
 const HISTORY = 14;
-const MAX_REPLY_WORDS = 45;
+const MAX_REPLY_WORDS = 40;
 const SBAC_APP_ID = "1548901909912485959";
 
 const MENACING_PITCH = 28;
@@ -51,13 +51,14 @@ export async function saveSettings(s: BotSettings) {
   if (error) throw error;
 }
 
+/** Keep full finished sentences only — never cut mid-thought */
 function constrainReply(raw: string, botName: string): string {
   const trimmedRaw = raw.trimStart();
   const botPrefix = `${botName}:`;
   const withoutPrefix = trimmedRaw.toLowerCase().startsWith(botPrefix.toLowerCase())
     ? trimmedRaw.slice(botPrefix.length).trimStart()
     : trimmedRaw;
-  const cleaned = withoutPrefix
+  let cleaned = withoutPrefix
     .replace(/<think>[\s\S]*?<\/think>/g, "")
     .replace(/\*[^*\n]{1,200}\*/g, "")
     .replace(/\[[^\]\n]{1,120}\]/g, "")
@@ -68,12 +69,23 @@ function constrainReply(raw: string, botName: string): string {
 
   if (!cleaned) return "...";
 
-  const sentences = cleaned.match(/[^.!?]+[.!?]+|[^.!?]+$/g) ?? [cleaned];
-  const shortReply = sentences.slice(0, 2).join(" ").trim();
-  const words = shortReply.split(/\s+/).filter(Boolean);
-  if (words.length <= MAX_REPLY_WORDS) return shortReply;
+  // Prefer complete sentences ending in . ! ?
+  const complete = cleaned.match(/[^.!?]+[.!?]+/g);
+  if (complete && complete.length > 0) {
+    let out = complete.slice(0, 2).join(" ").trim();
+    const words = out.split(/\s+/).filter(Boolean);
+    if (words.length > MAX_REPLY_WORDS) {
+      // Keep only the first complete sentence if too long
+      out = complete[0].trim();
+    }
+    return out;
+  }
 
-  return `${words.slice(0, MAX_REPLY_WORDS).join(" ").replace(/[,:;.!?]+$/, "")}.`;
+  // No terminal punctuation — take a short chunk and force an ending
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  const clipped = words.slice(0, Math.min(words.length, MAX_REPLY_WORDS)).join(" ");
+  if (/[.!?]$/.test(clipped)) return clipped;
+  return `${clipped.replace(/[,:;\-—]+$/, "")}.`;
 }
 
 function isTooSimilar(a: string, b: string): boolean {
@@ -91,9 +103,7 @@ function isTooSimilar(a: string, b: string): boolean {
   const wa = na.split(" ");
   const wb = nb.split(" ");
   if (wa.length >= 4 && wb.length >= 4) {
-    const headA = wa.slice(0, 4).join(" ");
-    const headB = wb.slice(0, 4).join(" ");
-    if (headA === headB) return true;
+    if (wa.slice(0, 4).join(" ") === wb.slice(0, 4).join(" ")) return true;
   }
 
   if (na.length > 12 && nb.includes(na.slice(0, Math.floor(na.length * 0.5)))) return true;
@@ -217,8 +227,10 @@ ${s.goal}`,
     ``,
     `HARD RULES:`,
     `- Answer ONLY the latest message.`,
+    `- ALWAYS finish your sentence. Never stop mid-thought.`,
     `- ALWAYS reply with real words. Do not go silent.`,
-    `- NEVER repeat yourself. Every reply must be new wording.`,
+    `- Keep it to ONE short complete sentence when possible.`,
+    `- NEVER repeat yourself.`,
     `- SWEAR OFTEN: fuck, shit, ass, bitch, holy fuck, what the fuck.`,
     `- Be aggressive. Short. Sharp.`,
     `- Crashouts and ALL CAPS are allowed.`,
@@ -227,24 +239,24 @@ ${s.goal}`,
     avoidBlock,
     ``,
     voice
-      ? "VOICE MODE: You are speaking out loud. ALWAYS say something. Never reply [SILENCE]. Never stay quiet. Deep scary voice. No emojis. No markdown."
-      : "TEXT MODE: Plain Discord text.",
+      ? "VOICE MODE: Speaking out loud. ONE complete sentence. Always finish the line. Never [SILENCE]. No emojis. No markdown."
+      : "TEXT MODE: Plain Discord text. Finish every sentence.",
     ``,
     ...(forceRival
       ? [
           `RIVAL MODE ON.`,
           `Latest message is from or about SBAC Bot.`,
-          `MUST reply out loud. No silence.`,
+          `MUST reply. Full sentence. No silence.`,
           `Be MORE aggressive. New insult. Swear.`,
           `Only attack the bot, never the human.`,
         ]
       : [
           `RIVAL MODE OFF.`,
           `Do NOT mention SBAC unless the human brings them up.`,
-          `Answer the actual message. Always say something.`,
+          `Answer the actual message in one complete sentence.`,
         ]),
     ``,
-    `One or two sentences. Original. Always speak.`,
+    `One complete sentence. Original. Always finish.`,
   ]
     .filter(Boolean)
     .join("\n");
@@ -266,10 +278,10 @@ ${s.goal}`,
       headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
       body: JSON.stringify({
         model: s.model,
-        max_tokens: voice ? 100 : 160,
-        temperature: 1.0,
-        frequency_penalty: 1.2,
-        presence_penalty: 0.9,
+        max_tokens: voice ? 80 : 140,
+        temperature: 0.95,
+        frequency_penalty: 1.15,
+        presence_penalty: 0.85,
         chat_template_kwargs: { enable_thinking: false },
         messages: requestMessages,
       }),
@@ -298,8 +310,8 @@ ${s.goal}`,
       {
         role: "user",
         content: forceRival
-          ? "You went silent or repeated. Speak NOW. New aggressive insult. One sentence. Swear."
-          : "You went silent or repeated. Answer the latest message out loud. Short. New words. Always speak.",
+          ? "Finish one full aggressive sentence. New words. Swear. Do not cut off."
+          : "Finish one full sentence answering the latest message. Do not cut off. No SBAC.",
       },
     ]);
     constrained =
@@ -317,7 +329,6 @@ ${s.goal}`,
         ? EVIL_FALLBACKS[Math.floor(Math.random() * EVIL_FALLBACKS.length)]
         : constrained;
   } else if (voice) {
-    // Voice: never silence
     reply =
       stillEmpty || stillLoop || stillBanned
         ? VOICE_FALLBACKS[Math.floor(Math.random() * VOICE_FALLBACKS.length)]
@@ -329,11 +340,15 @@ ${s.goal}`,
         : constrained;
   }
 
-  // Absolute last line of defense — never return empty/silence
   if (!reply || reply === "[SILENCE]" || reply === "...") {
     reply = voice
       ? VOICE_FALLBACKS[Math.floor(Math.random() * VOICE_FALLBACKS.length)]
       : fallbackForInput(text, false);
+  }
+
+  // Guarantee terminal punctuation so TTS doesn't trail off
+  if (!/[.!?]$/.test(reply.trim())) {
+    reply = `${reply.trim()}.`;
   }
 
   if (!ephemeral) {
@@ -346,7 +361,13 @@ ${s.goal}`,
 }
 
 export function speak(text: string, s: Pick<BotSettings, "sam_pitch" | "sam_speed">): Uint8Array {
-  const clean = text.replace(/[^\x20-\x7E]/g, " ").replace(/[*_`~>#|]/g, "").slice(0, 600);
+  // Keep full sentence for TTS — don't slice mid-word
+  const clean = text
+    .replace(/[^\x20-\x7E]/g, " ")
+    .replace(/[*_`~>#|]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 400);
   const pitch = Math.min(s.sam_pitch, MENACING_PITCH);
   const speed = Math.min(s.sam_speed, MENACING_SPEED);
   const sam = new SamJs({ pitch, speed });
