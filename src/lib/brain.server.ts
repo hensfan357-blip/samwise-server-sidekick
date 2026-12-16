@@ -24,6 +24,10 @@ const HISTORY = 12;
 const MAX_REPLY_WORDS = 40;
 const SBAC_APP_ID = "1548901909912485959";
 
+// Text chat uses dashboard model (e.g. nemotron lightning). Images use a VLM.
+const DEFAULT_VISION_MODEL =
+  process.env["NVIDIA_VISION_MODEL"] || "meta/llama-3.2-11b-vision-instruct";
+
 const MENACING_PITCH = 28;
 const MENACING_SPEED = 62;
 
@@ -183,7 +187,12 @@ function buildUserContent(author: string, text: string, imageUrls: string[]): st
   const urls = imageUrls.filter((u) => /^https?:\/\//i.test(u)).slice(0, 4);
   if (urls.length === 0) return caption;
 
-  const parts: ChatContentPart[] = [{ type: "text", text: caption + "\n(Look at the attached image/gif and react to what you see.)" }];
+  const parts: ChatContentPart[] = [
+    {
+      type: "text",
+      text: caption + "\nLook at the attached image/gif and react to what you actually see. Be mean and specific.",
+    },
+  ];
   for (const url of urls) {
     parts.push({ type: "image_url", image_url: { url } });
   }
@@ -211,6 +220,9 @@ export async function think(
   const authorIsSbac = /sbac/i.test(author) || author.includes(SBAC_APP_ID);
   const forceRival = authorIsSbac || detectRival(author, text, rival);
   const hasImages = imageUrls.length > 0;
+
+  // Hybrid: text model for chat, vision model only when media is present
+  const activeModel = hasImages ? DEFAULT_VISION_MODEL : s.model;
 
   const recentAssistantReplies = (past ?? [])
     .filter((m) => m.role === "assistant")
@@ -244,7 +256,9 @@ ${recentAssistantReplies.map((r, i) => `${i + 1}. "${r}"`).join("\n")}`
   const system = [
     `You are ${s.bot_name} (Anti-SBAC Bot).`,
     `You are MEAN. Condescending. Sharp. You roast people and bots for sport.`,
-    `You can see images and gifs when they are attached. React to what is actually in them.`,
+    hasImages
+      ? `You can see the attached image/gif. React to what is actually in it.`
+      : `Text-only mode.`,
     ``,
     `PERSONALITY:
 ${s.personality}`,
@@ -265,7 +279,7 @@ ${s.goal}`,
     ``,
     `HARD RULES:`,
     `- Answer the latest message directly.`,
-    `- If an image/gif is attached, comment on what you see in it.`,
+    hasImages ? `- Comment specifically on what you see in the image/gif.` : "",
     `- NEVER output "Say that again" or "Say it again".`,
     `- Never repeat the same reply.`,
     `- Short complete sentences.`,
@@ -288,7 +302,6 @@ ${s.goal}`,
           `RIVAL MODE OFF. Do not mention SBAC unless asked.`,
           `Still be mean. Answer what was said with an edge.`,
         ]),
-    hasImages ? `IMAGE MODE: Media is attached. Look at it and react specifically.` : "",
     ``,
     `One original complete sentence. Make it sting.`,
   ]
@@ -304,57 +317,56 @@ ${s.goal}`,
     { role: "user", content: buildUserContent(author, text, imageUrls) },
   ];
 
-  const requestCompletion = async (requestMessages: ChatMessage[]): Promise<string> => {
+  const requestCompletion = async (
+    requestMessages: ChatMessage[],
+    modelId: string,
+  ): Promise<string> => {
+    const body: Record<string, unknown> = {
+      model: modelId,
+      max_tokens: voice ? 90 : 150,
+      temperature: 0.97,
+      frequency_penalty: 1.1,
+      presence_penalty: 0.85,
+      messages: requestMessages,
+    };
+
+    // Thinking toggle is for Nemotron-style text models; skip on pure VLMs
+    if (!hasImages || modelId === s.model) {
+      body.chat_template_kwargs = { enable_thinking: false };
+    }
+
     const res = await fetch("https://integrate.api.nvidia.com/v1/chat/completions", {
       method: "POST",
       headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: s.model,
-        max_tokens: voice ? 90 : 150,
-        temperature: 0.97,
-        frequency_penalty: 1.1,
-        presence_penalty: 0.85,
-        chat_template_kwargs: { enable_thinking: false },
-        messages: requestMessages,
-      }),
+      body: JSON.stringify(body),
     });
+
     if (!res.ok) {
       const errText = await res.text();
-      console.error("NVIDIA error", res.status, errText);
-      // If vision payload fails, retry text-only so chat still works
-      if (hasImages && res.status >= 400) {
+      console.error("NVIDIA error", modelId, res.status, errText);
+
+      // Vision model failed → fall back to text model without images
+      if (hasImages && modelId !== s.model) {
+        console.warn("[vision] Falling back to text model", s.model);
         const textOnly: ChatMessage[] = [
           { role: "system", content: system },
           ...history,
           {
             role: "user",
-            content: `${author}: ${text || "[sent an image/gif]"}\n(Image attached but vision failed — roast that they sent media.)`,
+            content: `${author}: ${text || "[sent an image/gif]"}\n(Media attached but vision model failed — roast that they posted media.)`,
           },
         ];
-        const retry = await fetch("https://integrate.api.nvidia.com/v1/chat/completions", {
-          method: "POST",
-          headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
-          body: JSON.stringify({
-            model: s.model,
-            max_tokens: voice ? 90 : 150,
-            temperature: 0.97,
-            frequency_penalty: 1.1,
-            presence_penalty: 0.85,
-            chat_template_kwargs: { enable_thinking: false },
-            messages: textOnly,
-          }),
-        });
-        if (!retry.ok) throw new Error("NVIDIA API returned " + retry.status);
-        const j = (await retry.json()) as { choices?: { message?: { content?: string } }[] };
-        return (j.choices?.[0]?.message?.content ?? "").trim();
+        return requestCompletion(textOnly, s.model);
       }
+
       throw new Error("NVIDIA API returned " + res.status);
     }
+
     const json = (await res.json()) as { choices?: { message?: { content?: string } }[] };
     return (json.choices?.[0]?.message?.content ?? "").trim();
   };
 
-  let rawReply = await requestCompletion(messages);
+  let rawReply = await requestCompletion(messages, activeModel);
   let constrained =
     rawReply && rawReply !== "[SILENCE]" ? constrainReply(rawReply, s.bot_name) : "";
 
@@ -364,18 +376,21 @@ ${s.goal}`,
   let empty = !constrained || constrained === "[SILENCE]" || constrained === "...";
 
   if (!rawReply || isLoop || isBanned || leakedRival || empty) {
-    rawReply = await requestCompletion([
-      ...messages,
-      { role: "assistant", content: rawReply || "(empty)" },
-      {
-        role: "user",
-        content: forceRival
-          ? "Too soft or repeated. ONE meaner sentence. Swear. Never say say that again."
-          : hasImages
-            ? "React to the image meanly in ONE sentence. Never say say that again."
-            : "Too soft or repeated. Answer meaner in ONE sentence. Never say say that again.",
-      },
-    ]);
+    rawReply = await requestCompletion(
+      [
+        ...messages,
+        { role: "assistant", content: rawReply || "(empty)" },
+        {
+          role: "user",
+          content: forceRival
+            ? "Too soft or repeated. ONE meaner sentence. Swear. Never say say that again."
+            : hasImages
+              ? "React to the image meanly in ONE sentence. Never say say that again."
+              : "Too soft or repeated. Answer meaner in ONE sentence. Never say say that again.",
+        },
+      ],
+      activeModel,
+    );
     constrained =
       rawReply && rawReply !== "[SILENCE]" ? constrainReply(rawReply, s.bot_name) : "";
   }
