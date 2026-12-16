@@ -15,9 +15,7 @@ app = FastAPI(title="ANTI-SBAC BOT Piper TTS")
 API_KEY = os.environ.get("PIPER_API_KEY", "")
 VOICE_NAME = os.environ.get("PIPER_VOICE", "en_US-ryan-medium")
 VOICE_PATH = os.environ.get("PIPER_MODEL_PATH", f"/models/{VOICE_NAME}.onnx")
-
-# Higher = slower = deeper / heavier
-SPEECH_SPEED = min(1.5, max(0.85, float(os.environ.get("PIPER_LENGTH_SCALE", "1.28"))))
+SPEECH_SPEED = min(1.5, max(0.85, float(os.environ.get("PIPER_LENGTH_SCALE", "1.25"))))
 
 if not API_KEY:
     raise RuntimeError("PIPER_API_KEY must be set")
@@ -31,7 +29,7 @@ class SynthesisRequest(BaseModel):
 
 
 def apply_scary_effect(wav_bytes: bytes) -> bytes:
-    """Deeper pitch + heavy pixelated / demonic texture."""
+    """Deeper + pixelated. Falls back to original if ffmpeg fails."""
     with tempfile.TemporaryDirectory() as tmp:
         in_path = os.path.join(tmp, "in.wav")
         out_path = os.path.join(tmp, "out.wav")
@@ -39,26 +37,34 @@ def apply_scary_effect(wav_bytes: bytes) -> bytes:
         with open(in_path, "wb") as f:
             f.write(wav_bytes)
 
-        # Pitch down ~18% + hard bitcrush + low sample rate = scary digital voice
-        cmd = [
-            "ffmpeg",
-            "-y",
-            "-i",
-            in_path,
-            "-af",
-            "asetrate=22050*0.82,aresample=16000,acrusher=bits=6:mode=log:aa=1,aresample=24000",
-            "-ar",
-            "24000",
-            out_path,
+        # Simpler chain = more reliable across ffmpeg builds
+        filters = [
+            "asetrate=22050*0.85,aresample=22050,acrusher=bits=7:mode=log:aa=1",
+            "aresample=12000,acrusher=bits=7:mode=log:aa=1,aresample=24000",
         ]
 
-        try:
-            subprocess.run(cmd, check=True, capture_output=True)
-        except subprocess.CalledProcessError:
-            return wav_bytes
+        for af in filters:
+            cmd = [
+                "ffmpeg",
+                "-y",
+                "-i",
+                in_path,
+                "-af",
+                af,
+                "-ar",
+                "24000",
+                out_path,
+            ]
+            try:
+                subprocess.run(cmd, check=True, capture_output=True, timeout=20)
+                with open(out_path, "rb") as f:
+                    data = f.read()
+                if len(data) > 1000:
+                    return data
+            except Exception:
+                continue
 
-        with open(out_path, "rb") as f:
-            return f.read()
+        return wav_bytes
 
 
 @app.get("/health")
@@ -67,7 +73,7 @@ def health():
         "status": "ready",
         "voice": VOICE_NAME,
         "length_scale": SPEECH_SPEED,
-        "effect": "scary deeper + heavy pixelation",
+        "effect": "scary deeper + pixelated",
     }
 
 
@@ -91,6 +97,8 @@ def synthesize(
         raise HTTPException(status_code=500, detail="Speech synthesis failed")
 
     clean_wav = output.getvalue()
-    final_wav = apply_scary_effect(clean_wav)
+    if not clean_wav:
+        raise HTTPException(status_code=500, detail="Empty audio")
 
+    final_wav = apply_scary_effect(clean_wav)
     return Response(content=final_wav, media_type="audio/wav")
