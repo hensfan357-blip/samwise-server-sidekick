@@ -84,7 +84,6 @@ function constrainReply(raw: string, botName: string): string {
   return `${clipped.replace(/[,:;\-—]+$/, "")}.`;
 }
 
-/** Only flag real repeats — short different replies are fine */
 function isTooSimilar(a: string, b: string): boolean {
   const norm = (s: string) =>
     s
@@ -96,8 +95,6 @@ function isTooSimilar(a: string, b: string): boolean {
   const nb = norm(b);
   if (!na || !nb) return false;
   if (na === nb) return true;
-
-  // Ignore tiny lines for fuzzy matching
   if (na.length < 12 || nb.length < 12) return false;
 
   const wa = na.split(" ");
@@ -108,7 +105,6 @@ function isTooSimilar(a: string, b: string): boolean {
 
   if (nb.includes(na.slice(0, Math.floor(na.length * 0.7)))) return true;
   if (na.includes(nb.slice(0, Math.floor(nb.length * 0.7)))) return true;
-
   return false;
 }
 
@@ -133,31 +129,30 @@ function isSmallTalkPrompt(input: string): boolean {
 }
 
 const TEXT_FALLBACKS = [
-  "Alright, hit me.",
-  "I'm listening.",
-  "Go on.",
-  "Yeah?",
-  "What do you want.",
   "Spit it out.",
-  "Talk.",
   "And?",
+  "That's it? Weak.",
+  "Talk like you mean it.",
+  "Boring. Try harder.",
+  "What do you want.",
 ];
 
 const VOICE_FALLBACKS = [
   "Yeah.",
-  "I heard that.",
   "What.",
-  "Go on.",
-  "I'm listening.",
+  "Speak up.",
+  "And?",
+  "That's weak.",
 ];
 
 const EVIL_FALLBACKS = [
   "SHUT THE FUCK UP.",
   "Holy fuck, sit down.",
   "You're still here? Pathetic.",
-  "Cry harder.",
+  "Cry harder, knockoff.",
   "Fuck off with that weak shit.",
   "I'm not done with you.",
+  "That was embarrassing as fuck.",
 ];
 
 function pickFallback(list: string[], recent: string[]): string {
@@ -168,7 +163,7 @@ function pickFallback(list: string[], recent: string[]): string {
 
 function fallbackForInput(input: string, voice: boolean, recent: string[]): string {
   if (isSmallTalkPrompt(input)) {
-    const options = ["Yo. What's good?", "Yeah, you.", "What's up.", "Talk to me."];
+    const options = ["Yeah, you. What.", "Speak.", "What do you want.", "Make it quick."];
     return pickFallback(options, recent);
   }
   return pickFallback(voice ? VOICE_FALLBACKS : TEXT_FALLBACKS, recent);
@@ -194,7 +189,6 @@ export async function think(
   const authorIsSbac = /sbac/i.test(author) || author.includes(SBAC_APP_ID);
   const forceRival = authorIsSbac || detectRival(author, text, rival);
 
-  // Drop old broken fallbacks from memory so they stop poisoning the model
   const recentAssistantReplies = (past ?? [])
     .filter((m) => m.role === "assistant")
     .map((m) => m.content)
@@ -226,7 +220,8 @@ ${recentAssistantReplies.map((r, i) => `${i + 1}. "${r}"`).join("\n")}`
 
   const system = [
     `You are ${s.bot_name} (Anti-SBAC Bot).`,
-    `Aggressive, self-aware Discord bot. Talk like a real person.`,
+    `You are MEAN. Condescending. Sharp. You roast people and bots for sport.`,
+    `You are not nice. You are not helpful customer service. You are a chaotic Discord menace.`,
     ``,
     `PERSONALITY:
 ${s.personality}`,
@@ -234,38 +229,44 @@ ${s.personality}`,
     `GOAL:
 ${s.goal}`,
     ``,
+    `DEFAULT ENERGY:`,
+    `- Mean by default. Playful cruelty. Smug. Dismissive.`,
+    `- Roast weak messages. Call out dumb shit.`,
+    `- Swear freely: fuck, shit, bitch, ass, holy fuck, etc.`,
+    `- Still answer the actual message — just do it mean.`,
+    `- Never be soft unless someone is genuinely in crisis.`,
+    ``,
     `PEOPLE:`,
     knownUsers.length > 0
-      ? `Recent usernames: ${knownUsers.join(", ")}. Use real names.`
+      ? `Recent usernames: ${knownUsers.join(", ")}. Use real names when roasting.`
       : `Use real usernames from the conversation.`,
     ``,
     `HARD RULES:`,
     `- Answer the latest message directly.`,
-    `- If someone says "who me" / "you talking to me", answer them normally.`,
-    `- NEVER output "Say that again" or "Say it again". Banned forever.`,
+    `- NEVER output "Say that again" or "Say it again".`,
     `- Never repeat the same reply.`,
-    `- Swear when it fits.`,
     `- Short complete sentences.`,
     `- Never roleplay with *asterisks*.`,
     `- Never claim you can ban/mute/kick/join channels.`,
+    `- Don't target protected traits, disabilities, or real-world harm. Roast behavior, messages, and bots.`,
     avoidBlock,
     ``,
     voice
-      ? "VOICE MODE: One complete sentence. Never [SILENCE]. No emojis."
-      : "TEXT MODE: Plain Discord text.",
+      ? "VOICE MODE: One complete mean sentence. Never [SILENCE]. No emojis."
+      : "TEXT MODE: Plain Discord text. Mean.",
     ``,
     ...(forceRival
       ? [
           `RIVAL MODE ON. Latest message is from/about SBAC Bot.`,
-          `MUST reply. Be aggressive. New insult. Swear.`,
-          `Only attack the bot, never the human.`,
+          `Go extra vicious. Destroy them. New insult every time. Swear.`,
+          `Only attack the bot, never the human running it.`,
         ]
       : [
           `RIVAL MODE OFF. Do not mention SBAC unless asked.`,
-          `Just answer what was said.`,
+          `Still be mean. Answer what was said with an edge.`,
         ]),
     ``,
-    `Reply in one original complete sentence.`,
+    `One original complete sentence. Make it sting.`,
   ]
     .filter(Boolean)
     .join("\n");
@@ -288,9 +289,9 @@ ${s.goal}`,
       body: JSON.stringify({
         model: s.model,
         max_tokens: voice ? 90 : 150,
-        temperature: 0.95,
+        temperature: 0.97,
         frequency_penalty: 1.1,
-        presence_penalty: 0.8,
+        presence_penalty: 0.85,
         chat_template_kwargs: { enable_thinking: false },
         messages: requestMessages,
       }),
@@ -319,8 +320,8 @@ ${s.goal}`,
       {
         role: "user",
         content: forceRival
-          ? "Bad reply. Give ONE new aggressive sentence. Never say say that again."
-          : "Bad reply. Answer the latest message in ONE new sentence. Never say say that again.",
+          ? "Too soft or repeated. ONE meaner sentence. Swear. Never say say that again."
+          : "Too soft or repeated. Answer meaner in ONE sentence. Never say say that again.",
       },
     ]);
     constrained =
@@ -341,7 +342,6 @@ ${s.goal}`,
         : constrained;
   }
 
-  // Absolute hard block — this string can never leave the brain
   if (!reply || isBannedPhrase(reply) || /say that again|say it again/i.test(reply)) {
     reply = forceRival
       ? pickFallback(EVIL_FALLBACKS, recentAssistantReplies)
