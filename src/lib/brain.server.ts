@@ -11,6 +11,15 @@ export type BotSettings = {
   sam_speed: number;
 };
 
+type ChatContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } };
+
+type ChatMessage =
+  | { role: "system"; content: string }
+  | { role: "assistant"; content: string }
+  | { role: "user"; content: string | ChatContentPart[] };
+
 const HISTORY = 12;
 const MAX_REPLY_WORDS = 40;
 const SBAC_APP_ID = "1548901909912485959";
@@ -169,6 +178,18 @@ function fallbackForInput(input: string, voice: boolean, recent: string[]): stri
   return pickFallback(voice ? VOICE_FALLBACKS : TEXT_FALLBACKS, recent);
 }
 
+function buildUserContent(author: string, text: string, imageUrls: string[]): string | ChatContentPart[] {
+  const caption = `${author}: ${text || "[sent media]"}`;
+  const urls = imageUrls.filter((u) => /^https?:\/\//i.test(u)).slice(0, 4);
+  if (urls.length === 0) return caption;
+
+  const parts: ChatContentPart[] = [{ type: "text", text: caption + "\n(Look at the attached image/gif and react to what you see.)" }];
+  for (const url of urls) {
+    parts.push({ type: "image_url", image_url: { url } });
+  }
+  return parts;
+}
+
 export async function think(
   channelId: string,
   author: string,
@@ -176,6 +197,7 @@ export async function think(
   voice: boolean,
   rival = false,
   ephemeral = false,
+  imageUrls: string[] = [],
 ) {
   const s = await loadSettings();
 
@@ -188,6 +210,7 @@ export async function think(
 
   const authorIsSbac = /sbac/i.test(author) || author.includes(SBAC_APP_ID);
   const forceRival = authorIsSbac || detectRival(author, text, rival);
+  const hasImages = imageUrls.length > 0;
 
   const recentAssistantReplies = (past ?? [])
     .filter((m) => m.role === "assistant")
@@ -203,7 +226,7 @@ export async function think(
     ),
   ).slice(0, 12);
 
-  const history = (past ?? [])
+  const history: ChatMessage[] = (past ?? [])
     .slice(0, 10)
     .reverse()
     .filter((m) => !(m.role === "assistant" && isBannedPhrase(m.content || "")))
@@ -221,7 +244,7 @@ ${recentAssistantReplies.map((r, i) => `${i + 1}. "${r}"`).join("\n")}`
   const system = [
     `You are ${s.bot_name} (Anti-SBAC Bot).`,
     `You are MEAN. Condescending. Sharp. You roast people and bots for sport.`,
-    `You are not nice. You are not helpful customer service. You are a chaotic Discord menace.`,
+    `You can see images and gifs when they are attached. React to what is actually in them.`,
     ``,
     `PERSONALITY:
 ${s.personality}`,
@@ -231,10 +254,9 @@ ${s.goal}`,
     ``,
     `DEFAULT ENERGY:`,
     `- Mean by default. Playful cruelty. Smug. Dismissive.`,
-    `- Roast weak messages. Call out dumb shit.`,
-    `- Swear freely: fuck, shit, bitch, ass, holy fuck, etc.`,
+    `- Roast weak messages and trash media.`,
+    `- Swear freely.`,
     `- Still answer the actual message — just do it mean.`,
-    `- Never be soft unless someone is genuinely in crisis.`,
     ``,
     `PEOPLE:`,
     knownUsers.length > 0
@@ -243,12 +265,13 @@ ${s.goal}`,
     ``,
     `HARD RULES:`,
     `- Answer the latest message directly.`,
+    `- If an image/gif is attached, comment on what you see in it.`,
     `- NEVER output "Say that again" or "Say it again".`,
     `- Never repeat the same reply.`,
     `- Short complete sentences.`,
     `- Never roleplay with *asterisks*.`,
     `- Never claim you can ban/mute/kick/join channels.`,
-    `- Don't target protected traits, disabilities, or real-world harm. Roast behavior, messages, and bots.`,
+    `- Don't target protected traits, disabilities, or real-world harm.`,
     avoidBlock,
     ``,
     voice
@@ -265,6 +288,7 @@ ${s.goal}`,
           `RIVAL MODE OFF. Do not mention SBAC unless asked.`,
           `Still be mean. Answer what was said with an edge.`,
         ]),
+    hasImages ? `IMAGE MODE: Media is attached. Look at it and react specifically.` : "",
     ``,
     `One original complete sentence. Make it sting.`,
   ]
@@ -274,15 +298,13 @@ ${s.goal}`,
   const key = process.env["NVIDIA_API_KEY"];
   if (!key) throw new Error("NVIDIA_API_KEY is not set");
 
-  const messages: { role: "system" | "user" | "assistant"; content: string }[] = [
+  const messages: ChatMessage[] = [
     { role: "system", content: system },
     ...history,
-    { role: "user", content: `${author}: ${text}` },
+    { role: "user", content: buildUserContent(author, text, imageUrls) },
   ];
 
-  const requestCompletion = async (
-    requestMessages: { role: "system" | "user" | "assistant"; content: string }[],
-  ): Promise<string> => {
+  const requestCompletion = async (requestMessages: ChatMessage[]): Promise<string> => {
     const res = await fetch("https://integrate.api.nvidia.com/v1/chat/completions", {
       method: "POST",
       headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
@@ -297,7 +319,35 @@ ${s.goal}`,
       }),
     });
     if (!res.ok) {
-      console.error("NVIDIA error", res.status, await res.text());
+      const errText = await res.text();
+      console.error("NVIDIA error", res.status, errText);
+      // If vision payload fails, retry text-only so chat still works
+      if (hasImages && res.status >= 400) {
+        const textOnly: ChatMessage[] = [
+          { role: "system", content: system },
+          ...history,
+          {
+            role: "user",
+            content: `${author}: ${text || "[sent an image/gif]"}\n(Image attached but vision failed — roast that they sent media.)`,
+          },
+        ];
+        const retry = await fetch("https://integrate.api.nvidia.com/v1/chat/completions", {
+          method: "POST",
+          headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model: s.model,
+            max_tokens: voice ? 90 : 150,
+            temperature: 0.97,
+            frequency_penalty: 1.1,
+            presence_penalty: 0.85,
+            chat_template_kwargs: { enable_thinking: false },
+            messages: textOnly,
+          }),
+        });
+        if (!retry.ok) throw new Error("NVIDIA API returned " + retry.status);
+        const j = (await retry.json()) as { choices?: { message?: { content?: string } }[] };
+        return (j.choices?.[0]?.message?.content ?? "").trim();
+      }
       throw new Error("NVIDIA API returned " + res.status);
     }
     const json = (await res.json()) as { choices?: { message?: { content?: string } }[] };
@@ -321,7 +371,9 @@ ${s.goal}`,
         role: "user",
         content: forceRival
           ? "Too soft or repeated. ONE meaner sentence. Swear. Never say say that again."
-          : "Too soft or repeated. Answer meaner in ONE sentence. Never say say that again.",
+          : hasImages
+            ? "React to the image meanly in ONE sentence. Never say say that again."
+            : "Too soft or repeated. Answer meaner in ONE sentence. Never say say that again.",
       },
     ]);
     constrained =
@@ -353,8 +405,9 @@ ${s.goal}`,
   }
 
   if (!ephemeral) {
+    const stored = hasImages ? `${text || "[image/gif]"}`.slice(0, 500) : text;
     await supabaseAdmin.from("chat_messages").insert([
-      { channel_id: channelId, role: "user", author, content: text },
+      { channel_id: channelId, role: "user", author, content: stored },
       { channel_id: channelId, role: "assistant", author: s.bot_name, content: reply },
     ]);
   }
