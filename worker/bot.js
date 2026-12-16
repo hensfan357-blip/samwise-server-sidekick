@@ -16,7 +16,6 @@ const {
 } = process.env;
 const LISTEN_CHANNELS = (process.env.LISTEN_CHANNEL_IDS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
 
-// Piper is hosted as a separate private Railway service.
 if (!PIPER_URL || !PIPER_API_KEY) {
   console.warn("PIPER_URL/PIPER_API_KEY missing. Voice chat will connect, but Piper speech is disabled.");
 }
@@ -41,19 +40,22 @@ async function brainChat(body) {
   const r = await fetch(`${BRAIN_URL}/api/public/brain/chat`, {
     method: "POST", headers: { ...auth, "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
-  if (!r.ok) throw new Error(`brain ${r.status}`);
+  if (!r.ok) throw new Error(`brain ${r.status}: ${(await r.text().catch(() => "")).slice(0, 200)}`);
   return r.json();
 }
 
 async function synthesizeSpeech(text) {
   if (!PIPER_URL || !PIPER_API_KEY) throw new Error("Piper is not configured. Set PIPER_URL and PIPER_API_KEY.");
+  const clean = String(text || "yeah").replace(/\s+/g, " ").trim().slice(0, 400);
   const r = await fetch(PIPER_URL, {
     method: "POST",
     headers: { Authorization: `Bearer ${PIPER_API_KEY}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ text: String(text).slice(0, 500) }),
+    body: JSON.stringify({ text: clean }),
   });
   if (!r.ok) throw new Error(`Piper TTS ${r.status}: ${(await r.text().catch(() => "")).slice(0, 200)}`);
-  return Buffer.from(await r.arrayBuffer());
+  const buf = Buffer.from(await r.arrayBuffer());
+  if (buf.length < 1000) throw new Error(`Piper returned tiny audio (${buf.length} bytes)`);
+  return buf;
 }
 
 async function transcribeAudio(wav) {
@@ -74,8 +76,6 @@ async function transcribeAudio(wav) {
 }
 
 // ---------- text ----------
-// Deduplicate repeated gateway deliveries within this worker process.
-// Keep Railway at one worker replica; this map cannot coordinate separate replicas.
 const processedMessageIds = new Map();
 const MESSAGE_DEDUPE_TTL_MS = 10 * 60_000;
 function claimMessage(messageId) {
@@ -92,14 +92,13 @@ function claimMessage(messageId) {
   return true;
 }
 
-// This exact bot account is SBAC Bot. Rival reactions are channel-cooldown limited.
 const RIVAL_BOT_ID = "1548901909912485959";
 const rivalReplyAt = new Map();
-const RIVAL_REPLY_COOLDOWN_MS = 25_000;
+const RIVAL_REPLY_COOLDOWN_MS = 12_000;
 
 client.on(Events.MessageCreate, async (msg) => {
   if (!claimMessage(msg.id)) {
-    console.warn("[dedupe] Ignored duplicate message " + msg.id + " on instance " + (process.env.RAILWAY_REPLICA_ID ?? process.env.HOSTNAME ?? process.pid));
+    console.warn("[dedupe] Ignored duplicate message " + msg.id);
     return;
   }
   if (msg.author.id === RIVAL_BOT_ID) {
@@ -107,15 +106,12 @@ client.on(Events.MessageCreate, async (msg) => {
     return;
   }
   if (msg.author.bot) return;
-  // Remove this bot's actual Discord mention by ID. This also works for nickname mentions.
-  // Strip optional list numbering so "1. @Bot join" is still understood as a command.
   const text = msg.content
     .replace(new RegExp(`<@!?${client.user.id}>`, "g"), "")
     .replace(/^\s*\d+[.)]\s*/, "")
     .trim();
   if (!text) return;
 
-  // Voice commands are handled before AI chat, even when the bot is mentioned first.
   if (msg.guild && /^(?:join(?:\s+(?:vc|call|voice))?|come here)$/i.test(text)) return joinUser(msg);
   if (msg.guild && /^(?:leave(?:\s+(?:vc|call|voice))?|go away)$/i.test(text)) {
     getVoiceConnection(msg.guild.id)?.destroy();
@@ -165,7 +161,11 @@ async function reactToRivalBot(msg) {
 }
 
 // ---------- voice ----------
-const players = new Map(); // guildId -> { player, queue: Buffer[] }
+const players = new Map();
+
+// Lower cooldowns so it actually talks
+const GLOBAL_VOICE_COOLDOWN_MS = 3_000;
+const PER_USER_VOICE_COOLDOWN_MS = 5_000;
 
 async function joinUser(msg) {
   const vc = msg.member?.voice?.channel;
@@ -182,7 +182,6 @@ async function joinUser(msg) {
       selfDeaf: false,
     });
 
-    // Log every handshake transition so Railway shows where Discord voice setup stalls.
     conn.on("stateChange", (oldState, newState) => {
       console.log(`[voice] State: ${oldState.status} -> ${newState.status}`);
     });
@@ -190,7 +189,6 @@ async function joinUser(msg) {
       console.error("[voice] Connection error:", error);
     });
 
-    // Don't claim success until Discord confirms the voice connection is ready.
     await entersState(conn, VoiceConnectionStatus.Ready, 20_000);
 
     const player = createAudioPlayer();
@@ -205,32 +203,40 @@ async function joinUser(msg) {
     };
     players.set(vc.guild.id, state);
     player.on(AudioPlayerStatus.Idle, () => playNext(state));
+    player.on("error", (err) => {
+      console.error("[voice] Player error:", err);
+      playNext(state);
+    });
 
     conn.receiver.speaking.on("start", (userId) => {
       if (userId === client.user.id) return;
       state.lastActivityAt = Date.now();
       if (state.busy.has(userId)) return;
-      // Ignore overlapping speech while Piper is talking or another reply is queued.
-      if (player.state.status !== AudioPlayerStatus.Idle || state.queue.length > 0) return;
+      // Still listen even if currently playing — queue the reply after
       state.busy.add(userId);
       listen(conn, vc, userId, state).finally(() => state.busy.delete(userId));
     });
 
     console.log(`[voice] Connected to ${vc.name} in ${vc.guild.name}`);
 
-    // Generate the greeting with Piper after Discord confirms Ready.
     try {
       const { reply } = await brainChat({
         channelId: vc.id,
         author: client.user.username,
-        text: 'For a voice connection test, say exactly: "I am in the channel. Talk to me." Do not add anything else.',
+        text: 'Say a short aggressive join line like "I\'m in. Speak." One short sentence only.',
         voice: true,
         ephemeral: true,
       });
-      console.log(`[voice] Playing Piper join greeting: ${reply}`);
-      enqueue(state, await synthesizeSpeech(reply));
+      const line = reply && reply.trim() !== "[SILENCE]" ? reply : "I'm in. Speak.";
+      console.log(`[voice] Playing Piper join greeting: ${line}`);
+      enqueue(state, await synthesizeSpeech(line));
     } catch (greetingError) {
       console.error("[voice] Join greeting failed:", greetingError);
+      try {
+        enqueue(state, await synthesizeSpeech("I'm in. Speak."));
+      } catch (e2) {
+        console.error("[voice] Fallback greeting also failed — check PIPER_URL/PIPER_API_KEY:", e2);
+      }
     }
 
     scheduleAmbientRemark(vc, state, conn);
@@ -249,7 +255,7 @@ async function joinUser(msg) {
 }
 
 async function listen(conn, vc, userId, state) {
-  const opus = conn.receiver.subscribe(userId, { end: { behavior: EndBehaviorType.AfterSilence, duration: 1000 } });
+  const opus = conn.receiver.subscribe(userId, { end: { behavior: EndBehaviorType.AfterSilence, duration: 900 } });
   const decoder = new prism.opus.Decoder({ frameSize: 960, channels: 2, rate: 48000 });
   const chunks = [];
   await new Promise((resolve) => {
@@ -259,8 +265,12 @@ async function listen(conn, vc, userId, state) {
     decoder.on("error", resolve);
   });
   const pcm = Buffer.concat(chunks);
-  if (pcm.length < 48000 * 4 * 0.9) return; // Ignore very short noises.
-  if (!STT_URL || !STT_API_KEY) return;
+  // ~0.5s minimum instead of 0.9s — catch shorter lines
+  if (pcm.length < 48000 * 4 * 0.5) return;
+  if (!STT_URL || !STT_API_KEY) {
+    console.warn("[voice] STT not configured — cannot transcribe");
+    return;
+  }
   const wav = pcmToWav(pcm, 48000, 2);
   const member = vc.guild.members.cache.get(userId);
   const discordUser = await client.users.fetch(userId).catch(() => null);
@@ -268,18 +278,22 @@ async function listen(conn, vc, userId, state) {
   const author = discordUser?.username ? `${displayName} (@${discordUser.username})` : displayName;
 
   try {
-    // Avoid turning every overlapping conversation into a bot monologue.
     const now = Date.now();
-    if (now - state.lastReplyAt < 8_000 || now - (state.userReplyAt.get(userId) ?? 0) < 15_000) return;
+    if (now - state.lastReplyAt < GLOBAL_VOICE_COOLDOWN_MS) {
+      console.log(`[voice] Global cooldown, skip ${author}`);
+      return;
+    }
+    if (now - (state.userReplyAt.get(userId) ?? 0) < PER_USER_VOICE_COOLDOWN_MS) {
+      console.log(`[voice] Per-user cooldown, skip ${author}`);
+      return;
+    }
 
     const transcript = await transcribeAudio(wav);
-    if (transcript.length < 3) return;
+    console.log(`[voice] transcript ${author}: ${transcript}`);
+    if (transcript.length < 2) return;
 
-    // Re-check after transcription because another speaker may have been processed meanwhile.
-    const readyAt = Date.now();
-    if (readyAt - state.lastReplyAt < 8_000 || state.player.state.status !== AudioPlayerStatus.Idle || state.queue.length > 0) return;
-    state.lastReplyAt = readyAt;
-    state.userReplyAt.set(userId, readyAt);
+    state.lastReplyAt = Date.now();
+    state.userReplyAt.set(userId, state.lastReplyAt);
 
     const { reply } = await brainChat({
       channelId: vc.id,
@@ -288,44 +302,47 @@ async function listen(conn, vc, userId, state) {
       voice: true,
     });
     console.log(`[voice] ${author}: ${transcript} -> ${reply}`);
-    if (reply.trim() === "[SILENCE]") return;
-    if (state.queue.length === 0) enqueue(state, await synthesizeSpeech(reply));
+
+    const line = !reply || reply.trim() === "[SILENCE]" ? "Yeah." : reply.trim();
+
+    // ALWAYS queue speech — never drop because something else is playing
+    try {
+      const audio = await synthesizeSpeech(line);
+      enqueue(state, audio);
+    } catch (ttsErr) {
+      console.error("[voice] Piper failed:", ttsErr);
+    }
   } catch (e) {
-    console.error(e);
+    console.error("[voice] listen error:", e);
   }
 }
 
 function scheduleAmbientRemark(vc, state, conn) {
-  // Wait 60–150 seconds between possible remarks so the bot never becomes a yapper.
-  const delay = 60_000 + Math.floor(Math.random() * 90_000);
+  const delay = 90_000 + Math.floor(Math.random() * 90_000);
   const timer = setTimeout(async () => {
     if (getVoiceConnection(vc.guild.id) !== conn || conn.state.status !== VoiceConnectionStatus.Ready) return;
-
-    // Schedule the next check first; this one may decide to stay quiet.
     scheduleAmbientRemark(vc, state, conn);
 
     const humansPresent = vc.members.filter((member) => !member.user.bot).size > 0;
     if (!humansPresent) return;
     if (state.player.state.status !== AudioPlayerStatus.Idle || state.queue.length > 0 || state.busy.size > 0) return;
-    if (Date.now() - state.lastActivityAt < 35_000) return;
+    if (Date.now() - state.lastActivityAt < 45_000) return;
 
     const activityAtRequest = state.lastActivityAt;
     try {
       const { reply } = await brainChat({
         channelId: vc.id,
         author: client.user.username,
-        text: "Make one brief unsolicited voice-chat remark. Be sarcastic, smug, randomly funny, and lightly mean in a playful roast way. You may tease the server's chaos, awkward silence, silly decisions, or harmless behavior. Do not target protected traits, appearance, disability, or personal vulnerabilities. No slurs, threats, or genuinely cruel insults. Do not repeat recent remarks. If you have nothing funny or relevant to add, reply exactly [SILENCE].",
+        text: "Make one brief unsolicited voice-chat remark. Short complete sentence. Aggressive or funny. If nothing, reply exactly [SILENCE].",
         voice: true,
       });
 
-      // Never cut across a person who started talking while the brain was thinking.
       if (!reply || reply.trim() === "[SILENCE]") return;
-      if (state.lastActivityAt !== activityAtRequest || Date.now() - state.lastActivityAt < 35_000) return;
+      if (state.lastActivityAt !== activityAtRequest) return;
       if (state.player.state.status !== AudioPlayerStatus.Idle || state.queue.length > 0) return;
 
       const wav = await synthesizeSpeech(reply);
-      if (state.lastActivityAt !== activityAtRequest || Date.now() - state.lastActivityAt < 35_000) return;
-      if (state.player.state.status !== AudioPlayerStatus.Idle || state.queue.length > 0) return;
+      if (state.lastActivityAt !== activityAtRequest) return;
       console.log(`[voice] Ambient remark: ${reply}`);
       enqueue(state, wav);
     } catch (error) {
@@ -336,17 +353,43 @@ function scheduleAmbientRemark(vc, state, conn) {
 }
 
 function enqueue(state, wav) {
+  if (!wav || wav.length < 500) {
+    console.warn("[voice] Refusing to enqueue empty/tiny wav");
+    return;
+  }
   state.queue.push(wav);
+  console.log(`[voice] Queued audio (${wav.length} bytes), queue=${state.queue.length}, player=${state.player.state.status}`);
   if (state.player.state.status === AudioPlayerStatus.Idle) playNext(state);
 }
 
 function playNext(state) {
   const wav = state.queue.shift();
   if (!wav) return;
-  // Piper returns WAV; ffmpeg reads its actual sample rate and converts it for Discord.
-  const ff = spawn(ffmpegPath, ["-i", "pipe:0", "-f", "s16le", "-ar", "48000", "-ac", "2", "pipe:1"], { stdio: ["pipe", "pipe", "ignore"] });
-  Readable.from(wav).pipe(ff.stdin);
-  state.player.play(createAudioResource(ff.stdout, { inputType: StreamType.Raw }));
+  try {
+    const ff = spawn(ffmpegPath, [
+      "-hide_banner", "-loglevel", "error",
+      "-i", "pipe:0",
+      "-f", "s16le", "-ar", "48000", "-ac", "2",
+      "pipe:1",
+    ], { stdio: ["pipe", "pipe", "pipe"] });
+
+    ff.stderr.on("data", (d) => console.error("[voice] ffmpeg:", d.toString().slice(0, 300)));
+    ff.on("error", (err) => {
+      console.error("[voice] ffmpeg spawn error:", err);
+      playNext(state);
+    });
+    ff.on("close", (code) => {
+      if (code && code !== 0) console.error("[voice] ffmpeg exited", code);
+    });
+
+    Readable.from(wav).pipe(ff.stdin);
+    const resource = createAudioResource(ff.stdout, { inputType: StreamType.Raw });
+    state.player.play(resource);
+    console.log("[voice] Playing next clip");
+  } catch (e) {
+    console.error("[voice] playNext failed:", e);
+    playNext(state);
+  }
 }
 
 function pcmToWav(pcm, rate, channels) {
