@@ -95,28 +95,38 @@ function claimMessage(messageId) {
 const RIVAL_BOT_ID = "1548901909912485959";
 const rivalReplyAt = new Map();
 const RIVAL_REPLY_COOLDOWN_MS = 12_000;
+const otherBotReplyAt = new Map();
+const OTHER_BOT_COOLDOWN_MS = 8_000;
 
 client.on(Events.MessageCreate, async (msg) => {
   if (!claimMessage(msg.id)) {
     console.warn("[dedupe] Ignored duplicate message " + msg.id);
     return;
   }
+
+  // Never reply to ourselves
+  if (msg.author.id === client.user?.id) return;
+
+  // SBAC rival path
   if (msg.author.id === RIVAL_BOT_ID) {
     if (msg.guild) await reactToRivalBot(msg).catch((error) => console.error("[rival] Reaction failed:", error));
     return;
   }
-  if (msg.author.bot) return;
+
   const text = msg.content
     .replace(new RegExp(`<@!?${client.user.id}>`, "g"), "")
     .replace(/^\s*\d+[.)]\s*/, "")
     .trim();
   if (!text) return;
 
-  if (msg.guild && /^(?:join(?:\s+(?:vc|call|voice))?|come here)$/i.test(text)) return joinUser(msg);
-  if (msg.guild && /^(?:leave(?:\s+(?:vc|call|voice))?|go away)$/i.test(text)) {
-    getVoiceConnection(msg.guild.id)?.destroy();
-    players.delete(msg.guild.id);
-    return msg.reply("Goodbye.");
+  // Humans can still trigger join/leave
+  if (!msg.author.bot) {
+    if (msg.guild && /^(?:join(?:\s+(?:vc|call|voice))?|come here)$/i.test(text)) return joinUser(msg);
+    if (msg.guild && /^(?:leave(?:\s+(?:vc|call|voice))?|go away)$/i.test(text)) {
+      getVoiceConnection(msg.guild.id)?.destroy();
+      players.delete(msg.guild.id);
+      return msg.reply("Goodbye.");
+    }
   }
 
   const mentioned = msg.mentions.users.has(client.user.id);
@@ -124,17 +134,35 @@ client.on(Events.MessageCreate, async (msg) => {
   const listening = LISTEN_CHANNELS.includes(msg.channelId);
   const referenced = msg.reference ? await msg.fetchReference().catch(() => null) : null;
   const isReplyToBot = referenced?.author?.id === client.user.id;
-  if (!mentioned && !isReplyToBot && !isDm && !listening) return;
+
+  // Other bots: only answer in listen channels, when mentioned, or when they reply to us
+  if (msg.author.bot) {
+    if (!mentioned && !isReplyToBot && !listening) return;
+    const now = Date.now();
+    const last = otherBotReplyAt.get(msg.channelId) ?? 0;
+    if (now - last < OTHER_BOT_COOLDOWN_MS) return;
+    otherBotReplyAt.set(msg.channelId, now);
+  } else if (!mentioned && !isReplyToBot && !isDm && !listening) {
+    return;
+  }
 
   try {
     await msg.channel.sendTyping();
     const displayName = msg.member?.displayName ?? msg.author.globalName ?? msg.author.username;
-    const author = `${displayName} (@${msg.author.username})`;
-    const { reply } = await brainChat({ channelId: msg.channelId, author, text });
+    const author = msg.author.bot
+      ? `${displayName} (@${msg.author.username}, bot)`
+      : `${displayName} (@${msg.author.username})`;
+    const { reply } = await brainChat({
+      channelId: msg.channelId,
+      author,
+      text,
+      rival: false,
+    });
+    if (!reply || reply.trim() === "[SILENCE]") return;
     await msg.reply({ content: reply.slice(0, 2000), allowedMentions: { parse: [] } });
   } catch (e) {
     console.error(e);
-    await msg.reply("My circuits glitched. Try again.");
+    if (!msg.author.bot) await msg.reply("My circuits glitched. Try again.");
   }
 });
 
@@ -163,7 +191,6 @@ async function reactToRivalBot(msg) {
 // ---------- voice ----------
 const players = new Map();
 
-// Lower cooldowns so it actually talks
 const GLOBAL_VOICE_COOLDOWN_MS = 3_000;
 const PER_USER_VOICE_COOLDOWN_MS = 5_000;
 
@@ -208,11 +235,11 @@ async function joinUser(msg) {
       playNext(state);
     });
 
+    // Listen to anyone speaking in VC, including bots (except ourselves)
     conn.receiver.speaking.on("start", (userId) => {
       if (userId === client.user.id) return;
       state.lastActivityAt = Date.now();
       if (state.busy.has(userId)) return;
-      // Still listen even if currently playing — queue the reply after
       state.busy.add(userId);
       listen(conn, vc, userId, state).finally(() => state.busy.delete(userId));
     });
@@ -265,7 +292,6 @@ async function listen(conn, vc, userId, state) {
     decoder.on("error", resolve);
   });
   const pcm = Buffer.concat(chunks);
-  // ~0.5s minimum instead of 0.9s — catch shorter lines
   if (pcm.length < 48000 * 4 * 0.5) return;
   if (!STT_URL || !STT_API_KEY) {
     console.warn("[voice] STT not configured — cannot transcribe");
@@ -274,8 +300,13 @@ async function listen(conn, vc, userId, state) {
   const wav = pcmToWav(pcm, 48000, 2);
   const member = vc.guild.members.cache.get(userId);
   const discordUser = await client.users.fetch(userId).catch(() => null);
+  const isBotSpeaker = Boolean(discordUser?.bot);
   const displayName = member?.displayName ?? discordUser?.globalName ?? discordUser?.username ?? "someone";
-  const author = discordUser?.username ? `${displayName} (@${discordUser.username})` : displayName;
+  let author = discordUser?.username ? `${displayName} (@${discordUser.username})` : displayName;
+  if (isBotSpeaker) author += " (bot)";
+  if (userId === RIVAL_BOT_ID || /sbac/i.test(displayName) || /sbac/i.test(discordUser?.username ?? "")) {
+    author = "SBAC Bot (rival bot)";
+  }
 
   try {
     const now = Date.now();
@@ -295,17 +326,22 @@ async function listen(conn, vc, userId, state) {
     state.lastReplyAt = Date.now();
     state.userReplyAt.set(userId, state.lastReplyAt);
 
+    const isRival =
+      userId === RIVAL_BOT_ID ||
+      /sbac/i.test(displayName) ||
+      /sbac/i.test(discordUser?.username ?? "");
+
     const { reply } = await brainChat({
       channelId: vc.id,
       author,
       text: transcript,
       voice: true,
+      rival: isRival,
     });
     console.log(`[voice] ${author}: ${transcript} -> ${reply}`);
 
     const line = !reply || reply.trim() === "[SILENCE]" ? "Yeah." : reply.trim();
 
-    // ALWAYS queue speech — never drop because something else is playing
     try {
       const audio = await synthesizeSpeech(line);
       enqueue(state, audio);
