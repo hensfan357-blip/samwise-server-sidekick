@@ -11,7 +11,7 @@ export type BotSettings = {
   sam_speed: number;
 };
 
-const HISTORY = 14;
+const HISTORY = 12;
 const MAX_REPLY_WORDS = 40;
 const SBAC_APP_ID = "1548901909912485959";
 
@@ -84,6 +84,7 @@ function constrainReply(raw: string, botName: string): string {
   return `${clipped.replace(/[,:;\-—]+$/, "")}.`;
 }
 
+/** Only flag real repeats — short different replies are fine */
 function isTooSimilar(a: string, b: string): boolean {
   const norm = (s: string) =>
     s
@@ -96,27 +97,23 @@ function isTooSimilar(a: string, b: string): boolean {
   if (!na || !nb) return false;
   if (na === nb) return true;
 
+  // Ignore tiny lines for fuzzy matching
+  if (na.length < 12 || nb.length < 12) return false;
+
   const wa = na.split(" ");
   const wb = nb.split(" ");
-  if (wa.length >= 4 && wb.length >= 4) {
-    if (wa.slice(0, 4).join(" ") === wb.slice(0, 4).join(" ")) return true;
+  if (wa.length >= 5 && wb.length >= 5) {
+    if (wa.slice(0, 5).join(" ") === wb.slice(0, 5).join(" ")) return true;
   }
 
-  if (na.length > 12 && nb.includes(na.slice(0, Math.floor(na.length * 0.5)))) return true;
-  if (nb.length > 12 && na.includes(nb.slice(0, Math.floor(nb.length * 0.5)))) return true;
-
-  const setA = new Set(wa);
-  const setB = new Set(wb);
-  let overlap = 0;
-  for (const w of setA) if (setB.has(w)) overlap++;
-  const union = setA.size + setB.size - overlap;
-  if (union > 0 && overlap / union > 0.55) return true;
+  if (nb.includes(na.slice(0, Math.floor(na.length * 0.7)))) return true;
+  if (na.includes(nb.slice(0, Math.floor(nb.length * 0.7)))) return true;
 
   return false;
 }
 
 function isBannedPhrase(text: string): boolean {
-  return BANNED_PATTERNS.some((re) => re.test(text));
+  return BANNED_PATTERNS.some((re) => re.test(text || ""));
 }
 
 function detectRival(author: string, text: string, forcedRival: boolean): boolean {
@@ -130,7 +127,7 @@ function detectRival(author: string, text: string, forcedRival: boolean): boolea
 
 function isSmallTalkPrompt(input: string): boolean {
   const message = input.trim().toLowerCase().replace(/[!?.,]+$/g, "");
-  return /^(wyd|wut you doing|what are you doing|what're you doing|what is up|what's up|sup|wassup|what you up to|how you doing|how are you|sup brah|sup bro|yo dog|yo|hi|hey|hello|hiya|heya)$/.test(
+  return /^(wyd|wut you doing|what are you doing|what're you doing|what is up|what's up|sup|wassup|what you up to|how you doing|how are you|sup brah|sup bro|yo dog|yo|hi|hey|hello|hiya|heya|who me|me\??|you talking to me\??|are you talking to me\??)$/.test(
     message,
   );
 }
@@ -142,6 +139,8 @@ const TEXT_FALLBACKS = [
   "Yeah?",
   "What do you want.",
   "Spit it out.",
+  "Talk.",
+  "And?",
 ];
 
 const VOICE_FALLBACKS = [
@@ -157,19 +156,21 @@ const EVIL_FALLBACKS = [
   "Holy fuck, sit down.",
   "You're still here? Pathetic.",
   "Cry harder.",
-  "That was embarrassing even for you.",
   "Fuck off with that weak shit.",
   "I'm not done with you.",
 ];
 
 function pickFallback(list: string[], recent: string[]): string {
-  const options = list.filter((x) => !recent.some((r) => isTooSimilar(x, r)));
+  const options = list.filter((x) => !recent.some((r) => isTooSimilar(x, r)) && !isBannedPhrase(x));
   const pool = options.length ? options : list;
   return pool[Math.floor(Math.random() * pool.length)];
 }
 
 function fallbackForInput(input: string, voice: boolean, recent: string[]): string {
-  if (isSmallTalkPrompt(input)) return "Yo. What's good?";
+  if (isSmallTalkPrompt(input)) {
+    const options = ["Yo. What's good?", "Yeah, you.", "What's up.", "Talk to me."];
+    return pickFallback(options, recent);
+  }
   return pickFallback(voice ? VOICE_FALLBACKS : TEXT_FALLBACKS, recent);
 }
 
@@ -193,10 +194,12 @@ export async function think(
   const authorIsSbac = /sbac/i.test(author) || author.includes(SBAC_APP_ID);
   const forceRival = authorIsSbac || detectRival(author, text, rival);
 
+  // Drop old broken fallbacks from memory so they stop poisoning the model
   const recentAssistantReplies = (past ?? [])
     .filter((m) => m.role === "assistant")
     .map((m) => m.content)
-    .slice(0, 8);
+    .filter((c) => c && !isBannedPhrase(c))
+    .slice(0, 6);
 
   const knownUsers = Array.from(
     new Set(
@@ -209,6 +212,7 @@ export async function think(
   const history = (past ?? [])
     .slice(0, 10)
     .reverse()
+    .filter((m) => !(m.role === "assistant" && isBannedPhrase(m.content || "")))
     .map((m) => ({
       role: (m.role === "assistant" ? "assistant" : "user") as "assistant" | "user",
       content: m.role === "assistant" ? m.content : `${m.author ?? "someone"}: ${m.content}`,
@@ -216,13 +220,13 @@ export async function think(
 
   const avoidBlock =
     recentAssistantReplies.length > 0
-      ? `DO NOT say anything similar to these recent replies (forbidden):
+      ? `DO NOT repeat these recent replies:
 ${recentAssistantReplies.map((r, i) => `${i + 1}. "${r}"`).join("\n")}`
       : "";
 
   const system = [
     `You are ${s.bot_name} (Anti-SBAC Bot).`,
-    `Aggressive. Self-aware. Creative. Evil when it fits. Zero filter.`,
+    `Aggressive, self-aware Discord bot. Talk like a real person.`,
     ``,
     `PERSONALITY:
 ${s.personality}`,
@@ -236,36 +240,32 @@ ${s.goal}`,
       : `Use real usernames from the conversation.`,
     ``,
     `HARD RULES:`,
-    `- Answer ONLY the latest message.`,
-    `- ALWAYS finish your sentence.`,
-    `- ALWAYS reply with real words.`,
-    `- NEVER say "Say that again" or "Say it again".`,
-    `- NEVER repeat yourself.`,
-    `- SWEAR OFTEN when it fits.`,
-    `- Be aggressive. Short. Sharp.`,
+    `- Answer the latest message directly.`,
+    `- If someone says "who me" / "you talking to me", answer them normally.`,
+    `- NEVER output "Say that again" or "Say it again". Banned forever.`,
+    `- Never repeat the same reply.`,
+    `- Swear when it fits.`,
+    `- Short complete sentences.`,
     `- Never roleplay with *asterisks*.`,
     `- Never claim you can ban/mute/kick/join channels.`,
     avoidBlock,
     ``,
     voice
-      ? "VOICE MODE: One complete sentence. Always finish. Never [SILENCE]. No emojis."
+      ? "VOICE MODE: One complete sentence. Never [SILENCE]. No emojis."
       : "TEXT MODE: Plain Discord text.",
     ``,
     ...(forceRival
       ? [
-          `RIVAL MODE ON.`,
-          `Latest message is from or about SBAC Bot.`,
-          `MUST reply. Full sentence.`,
-          `Be MORE aggressive. New insult. Swear.`,
+          `RIVAL MODE ON. Latest message is from/about SBAC Bot.`,
+          `MUST reply. Be aggressive. New insult. Swear.`,
           `Only attack the bot, never the human.`,
         ]
       : [
-          `RIVAL MODE OFF.`,
-          `Do NOT mention SBAC unless the human brings them up.`,
-          `Answer the actual message in one complete sentence.`,
+          `RIVAL MODE OFF. Do not mention SBAC unless asked.`,
+          `Just answer what was said.`,
         ]),
     ``,
-    `One complete sentence. Original.`,
+    `Reply in one original complete sentence.`,
   ]
     .filter(Boolean)
     .join("\n");
@@ -287,10 +287,10 @@ ${s.goal}`,
       headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
       body: JSON.stringify({
         model: s.model,
-        max_tokens: voice ? 80 : 140,
+        max_tokens: voice ? 90 : 150,
         temperature: 0.95,
-        frequency_penalty: 1.15,
-        presence_penalty: 0.85,
+        frequency_penalty: 1.1,
+        presence_penalty: 0.8,
         chat_template_kwargs: { enable_thinking: false },
         messages: requestMessages,
       }),
@@ -307,10 +307,10 @@ ${s.goal}`,
   let constrained =
     rawReply && rawReply !== "[SILENCE]" ? constrainReply(rawReply, s.bot_name) : "";
 
-  const isLoop = recentAssistantReplies.some((prev) => isTooSimilar(constrained, prev));
-  const isBanned = isBannedPhrase(constrained);
-  const leakedRival = !forceRival && /\b(sbac|knockoff|void bot|rate.?limit)\b/i.test(constrained);
-  const empty = !constrained || constrained === "[SILENCE]" || constrained === "...";
+  let isLoop = recentAssistantReplies.some((prev) => isTooSimilar(constrained, prev));
+  let isBanned = isBannedPhrase(constrained);
+  let leakedRival = !forceRival && /\b(sbac|knockoff|void bot|rate.?limit)\b/i.test(constrained);
+  let empty = !constrained || constrained === "[SILENCE]" || constrained === "...";
 
   if (!rawReply || isLoop || isBanned || leakedRival || empty) {
     rawReply = await requestCompletion([
@@ -319,32 +319,30 @@ ${s.goal}`,
       {
         role: "user",
         content: forceRival
-          ? "Finish one full aggressive sentence. New words. Swear. Never say say that again."
-          : "Finish one full sentence answering the latest message. New words. Never say say that again.",
+          ? "Bad reply. Give ONE new aggressive sentence. Never say say that again."
+          : "Bad reply. Answer the latest message in ONE new sentence. Never say say that again.",
       },
     ]);
     constrained =
       rawReply && rawReply !== "[SILENCE]" ? constrainReply(rawReply, s.bot_name) : "";
   }
 
-  const stillLoop = recentAssistantReplies.some((prev) => isTooSimilar(constrained, prev));
-  const stillBanned = isBannedPhrase(constrained);
-  const stillEmpty = !constrained || constrained === "[SILENCE]" || constrained === "...";
+  isLoop = recentAssistantReplies.some((prev) => isTooSimilar(constrained, prev));
+  isBanned = isBannedPhrase(constrained);
+  empty = !constrained || constrained === "[SILENCE]" || constrained === "...";
 
   let reply: string;
   if (forceRival) {
-    reply =
-      stillEmpty || stillLoop || stillBanned
-        ? pickFallback(EVIL_FALLBACKS, recentAssistantReplies)
-        : constrained;
+    reply = empty || isLoop || isBanned ? pickFallback(EVIL_FALLBACKS, recentAssistantReplies) : constrained;
   } else {
     reply =
-      stillEmpty || stillLoop || stillBanned
+      empty || isLoop || isBanned
         ? fallbackForInput(text, voice, recentAssistantReplies)
         : constrained;
   }
 
-  if (!reply || reply === "[SILENCE]" || reply === "..." || isBannedPhrase(reply)) {
+  // Absolute hard block — this string can never leave the brain
+  if (!reply || isBannedPhrase(reply) || /say that again|say it again/i.test(reply)) {
     reply = forceRival
       ? pickFallback(EVIL_FALLBACKS, recentAssistantReplies)
       : pickFallback(voice ? VOICE_FALLBACKS : TEXT_FALLBACKS, recentAssistantReplies);
